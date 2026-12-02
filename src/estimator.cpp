@@ -12,8 +12,11 @@
 #include "communicator.h"
 #include "factory.h"
 #include <complex>
+#include <fstream>
 #include <queue>
 #include <array>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
 #ifdef USE_HIP
     #include "estimator_gpu.hip.h"
@@ -1046,17 +1049,9 @@ VirialEnergyEstimator::VirialEnergyEstimator (const Path &_path, ActionBase *_ac
         const MTRand &_random, double _maxR, int _frequency, std::string _label) : 
     EstimatorBase(_path,_actionPtr,_random,_maxR,_frequency,_label) {
 
-    /* Set estimator name and header, we will always report the energy
-     * first, hence the comment symbol*/
-    /* header = str(format("#%15s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s") */ 
-    /*         % "K_op" % "K_cv" % "V_op" % "V_cv" % "E" % "E_mu" % "K_op/N" % "K_cv/N" % "V_op/N" */
-    /*         % " V_cv/N" % "E/N" % "EEcv*Beta^2"% "Ecv*Beta" % "dEdB" % "CvCov1" */
-    /*         % "CvCov2" % "CvCov3" % "E_th" % "P"); */
-    /* initialize(19); */
-
     initialize({"K_op","K_cv","V_op","V_cv","E","E_mu","K_op/N","K_cv/N","V_op/N",
             "V_cv/N","E/N","EEcv*Beta^2","Ecv*Beta","dEdB","CvCov1", "CvCov2","CvCov3",
-            "E_th","P"});
+            "E_th","P","P_tail","P_corrected"});
 
     numPPAccumulated = 0;
 }
@@ -1065,6 +1060,67 @@ VirialEnergyEstimator::VirialEnergyEstimator (const Path &_path, ActionBase *_ac
  *  Destructor.
 ******************************************************************************/
 VirialEnergyEstimator::~VirialEnergyEstimator() { 
+}
+
+/* Check the column labels before appending to a virial output file. */
+static int prepareVirialColumns(File& file, const std::string& header, int numEst,
+        bool continuation) {
+    if (!file.exists())
+        return numEst;
+    std::ifstream input(file.filename());
+    std::string line;
+    bool hasRunID = false;
+    bool endsWithNewline = true;
+    while (std::getline(input, line)) {
+        endsWithNewline = !input.eof();
+        std::istringstream fields(line);
+        std::string marker, column;
+        if (!(fields >> marker))
+            continue;
+        if (marker == "#" && fields >> column) {
+            if (column == "PIMCID:") {
+                hasRunID = true;
+                continue;
+            }
+            std::istringstream expected(header);
+            std::string label;
+            int count = 0;
+            while ((expected >> label) && label == column) {
+                ++count;
+                if (!(fields >> column))
+                    return count;
+            }
+        }
+        throw std::runtime_error("Unrecognized virial column header in " + file.filename());
+    }
+    if (!input.eof())
+        throw std::runtime_error("Unable to read virial column header in " + file.filename());
+    if (!continuation)
+        return 0;
+
+    /* The continuation was interrupted before it acquired any columns or data. */
+    if (!endsWithNewline)
+        file.stream() << '\n';
+    if (!hasRunID)
+        file.stream() << "# PIMCID: " << constants()->id() << '\n';
+    file.stream() << '#' << header.substr(1) << std::endl;
+    return numEst;
+}
+
+void VirialEnergyEstimator::prepare() {
+    if (frequency > 0 && constants()->restart()) {
+        File *file = communicate()->file(label);
+        int columns = prepareVirialColumns(*file, header, numEst, false);
+        if (columns == 19 || columns == 0) {
+            /* Preserve the legacy file and its original column meanings. */
+            appendLabel("_tail");
+            file = communicate()->file(label);
+            columns = prepareVirialColumns(*file, header, numEst, true);
+        }
+        if (columns != numEst)
+            throw std::runtime_error("Incompatible virial column count in " + file->filename());
+    }
+    EstimatorBase::prepare();
 }
 
 /*************************************************************************//**
@@ -1169,7 +1225,7 @@ void VirialEnergyEstimator::accumulate() {
             + actionPtr->rDOTgradUterm2(slice);
     }
 
-    P3 *= (1.0/(2.0*numTimeSlices));
+    P3 *= (1.0/numTimeSlices);
     Pressure -= P3;
 
     /* end pressure calculation */
@@ -1178,10 +1234,11 @@ void VirialEnergyEstimator::accumulate() {
     totVop /= (0.5 * numTimeSlices);
     totVop += tailV;
 
+    /* Both centroid terms contain the full directional derivative. */
     T3 /= (2.0*beta);
-    T4 /= (1.0*beta);
+    T4 /= (2.0*beta);
     T5 /= (1.0*numTimeSlices);
-    virKinTerm /= (0.5*beta);
+    virKinTerm /= beta;
 
     /* Normalize second term of the thermodynamic energy then
      * add the rest of the terms to it. */
@@ -1241,14 +1298,22 @@ void VirialEnergyEstimator::accumulate() {
     estimator(estIndex["Ecv*Beta"]) += totEcv*beta;
     estimator(estIndex["dEdB"]) += dEdB;
     estimator(estIndex["CvCov1"]) += totEcv*thermE*beta*beta*totEcv*beta;
-    estimator(estIndex["cVCov2"]) += totEcv*beta*dEdB;
+    estimator(estIndex["CvCov2"]) += totEcv*beta*dEdB;
     estimator(estIndex["CvCov3"]) += totEcv*thermE*beta*beta*dEdB;
 
     /* thermodynamic energy */
     estimator(estIndex["E_th"]) += thermE;
 
-    /* Pressure */
+    /* The bulk pressure tail uses the density of this configuration. */
+    const double density = numParticles / path.boxPtr->volume;
+    const bool usePressureTail = dynamic_cast<const LocalAction *>(actionPtr) != nullptr &&
+        dynamic_cast<const FreePotential *>(actionPtr->externalPtr) != nullptr;
+    const double pressureTail = usePressureTail ?
+        density*density*actionPtr->interactionPtr->tailP : 0.0;
+
     estimator(estIndex["P"]) += Pressure;
+    estimator(estIndex["P_tail"]) += pressureTail;
+    estimator(estIndex["P_corrected"]) += Pressure + pressureTail;
 }
 
 // ---------------------------------------------------------------------------

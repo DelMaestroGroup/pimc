@@ -52,6 +52,7 @@ class File
         void close();       
 
         bool exists() {return exists_;}    ///< did the file exist before opening?
+        const std::string& filename() const {return name;}
 
     protected:
         friend class Communicator;    // Friends for I/O

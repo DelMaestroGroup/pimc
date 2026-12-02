@@ -73,7 +73,7 @@ class EstimatorBase {
         virtual std::string getName() const { return "base"; }
 
         /** Prepare the estimator for i/o */
-        void prepare();
+        virtual void prepare();
 
         /** Add a carriage return to estimator files */
         void addEndLine() {endLine = true;}; 
@@ -219,6 +219,7 @@ class VirialEnergyEstimator: public EstimatorBase {
         VirialEnergyEstimator (const Path &, ActionBase *, const MTRand &, double,
                 int _frequency=1, std::string _label="virial");
         ~VirialEnergyEstimator();
+        void prepare() override;
 
         static const std::string name;
         std::string getName() const {return name;}
