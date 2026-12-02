@@ -1062,7 +1062,14 @@ VirialEnergyEstimator::VirialEnergyEstimator (const Path &_path, ActionBase *_ac
 VirialEnergyEstimator::~VirialEnergyEstimator() { 
 }
 
-/* Check the column labels before appending to a virial output file. */
+
+/*************************************************************************//**
+* This is a helper for backwards compatibility with virial pressure output
+* files that did not have the tail correction.  It can be deprecieated then
+* eventually removed. 
+*
+* Check the column labels before appending to a virial output file. 
+******************************************************************************/
 static int prepareVirialColumns(File& file, const std::string& header, int numEst,
         bool continuation) {
     if (!file.exists())

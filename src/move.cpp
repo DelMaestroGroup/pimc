@@ -2356,9 +2356,9 @@ bool RemoveMove::attemptMove() {
         double actionShift = (-log(norm) + muShift)/path.worm.length;
         deltaAction = 0.0;
 
-        /* First do the head */
+        /* We start at the tail, for detailed balance to match with insert */
         beadLocator beadIndex;
-        beadIndex = path.worm.head;
+        beadIndex = path.worm.tail;
         double factor = 0.5;
         do {
             deltaAction = -(actionPtr->barePotentialAction(beadIndex) - factor*actionShift);
@@ -2370,12 +2370,12 @@ bool RemoveMove::attemptMove() {
                 return success;
             }
 
-            factor = 1.0; 
-            beadIndex = path.prev(beadIndex);
-        } while (!all(beadIndex, path.worm.tail));
+            factor = 1.0;
+            beadIndex = path.next(beadIndex);
+        } while (!all(beadIndex, path.worm.head));
 
-        /* Add the part from the tail */
-        deltaAction = -(actionPtr->barePotentialAction(path.worm.tail) - 0.5*actionShift);
+        /* Add the part from the head */
+        deltaAction = -(actionPtr->barePotentialAction(path.worm.head) - 0.5*actionShift);
         deltaAction -= actionPtr->potentialActionCorrection(path.worm.tail,path.worm.head);
 
         /* Perform final metropolis test */
