@@ -1831,7 +1831,7 @@ AzizPotential::AzizPotential(const int year, const Container *_boxPtr) :
      * https://doi.org/10.1080/00268978700101941 */
     else if (year == 1987) {
         epsilon = 10.948; // K
-        rm      = 2.9673; // Å
+        rm      = 2.963; // Å
         D       = 1.4826;
         alpha   = 10.43329537;
         beta    = -2.27965105;
