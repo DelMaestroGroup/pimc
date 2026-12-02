@@ -975,6 +975,11 @@ void Setup::set_cell() {
     /* Add the volume to the parameter map */
     params.set<double>("volume",boxPtr->volume);
     params.set<dVec>("side",boxPtr->side);
+
+    /* Use the last box side for pair-product actions or an omitted cutoff. */
+    if (params["action"].as<std::string>() == "pair_product" ||
+            !params("potential_cutoff"))
+        params.set<double>("potential_cutoff",boxPtr->side[NDIM-1]);
 }
 
 /**************************************************************************//**
@@ -1098,6 +1103,18 @@ bool Setup::worldlines() {
     }
     params.set<int>("virial_window", window);
 
+    /* The interacting virial estimator sums over all minimum-image pairs. */
+    const auto& interaction = params["interaction"].as<std::string>();
+    const double rc = params["potential_cutoff"].as<double>();
+    if (measureVirial && interaction != "free" && rc < boxPtr->maxSep) {
+        std::cerr << format("The virial estimator with interaction '%s' requires "
+                            "a cutoff of at least %.17g Å (effective cutoff %.17g Å).\n")
+                     % interaction % boxPtr->maxSep % rc;
+        std::cerr << "Action: Use a cutoff that covers the full cell or omit the virial estimator."
+                  << std::endl;
+        return true;
+    }
+
     /* If we haven't fixed Mbar, do so now. We use the value defined in
      * PRE 74, 036701 (2006). We make sure it is always >= 8 */
     int Mbar = 0;
@@ -1147,13 +1164,6 @@ bool Setup::worldlines() {
  * Fix all simulation constants.
 ******************************************************************************/
 void Setup::setConstants() {
-
-    /* At present, we need to make sure that if a pair_product action has been
-     * selected, that we turn off the cuttoff by making it the size of the box */
-    if (params["action"].as<std::string>() == "pair_product" || 
-            !params("potential_cutoff") )
-        params.set<double>("potential_cutoff",params["side"].as<dVec>()[NDIM-1]);
-
 
     /* If the user has supplied an XYZ file via --xyz, the atom count from
      * the file overrides the value of --number_particles. We do this here,
