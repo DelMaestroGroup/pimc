@@ -934,82 +934,156 @@ EnergyEstimator::~EnergyEstimator() {
 }
 
 /*************************************************************************//**
- *  Accumluate the energy.
+ *  Compute the external potential energy on the links starting at a time slice.
  *
- *  We use the thermodynamic estimator for the kinetic and potential energy.
- *  The operator estimator is used for the potential energy. 
- *  A possible shift is made due to a tail correction.
+ * The external action on each link is tau times the average of the potentials
+ * at its two endpoints. Its tau derivative gives the same endpoint average.
+ *
+ * @param slice Imaginary-time slice at which the links start.
+ * @return Sum of the endpoint-averaged external potentials, in kelvin,
+ *         over all particles with an outgoing link.
+******************************************************************************/
+double EnergyEstimator::externalLinkEnergy(int slice) const {
+
+    const int numBeads = path.numBeadsAtSlice(slice);
+    std::vector<dVec> externalPositions;
+    externalPositions.reserve(2*numBeads);
+
+    /* Follow each outgoing link so that we use the correct endpoints
+     * even when particles exchange between adjacent slices. */
+    for (int ptcl = 0; ptcl < numBeads; ++ptcl) {
+        const beadLocator nextBead = path.next(slice, ptcl);
+        if (nextBead[0] == XXX)
+            continue;
+
+        externalPositions.push_back(path(slice, ptcl));
+        externalPositions.push_back(path(nextBead));
+    }
+
+    if (externalPositions.empty())
+        return 0.0;
+
+    /* Evaluate the external potential in one batch.  V writes one value
+     * into externalValues for each position in externalPositions. */
+    std::vector<double> externalValues(externalPositions.size());
+    actionPtr->externalPtr->V(externalPositions.data(), externalValues.data(),
+            static_cast<int>(externalPositions.size()));
+
+    /* Each link contributes half the potential at each of its endpoints. */
+    double totVext = 0.0;
+    for (double value : externalValues)
+        totVext += value;
+
+    return 0.5*totVext;
+}
+
+/*************************************************************************//**
+ *  Accumulate the total, kinetic and potential energies.
+ *
+ * We obtain the total energy from the tau derivative of the action. The
+ * choice of action determines how we separate kinetic and potential energy.
 ******************************************************************************/
 void EnergyEstimator::accumulate() {
 
-    double totK = 0.0;
-    double totV = 0.0;
-    std::array<double,2> totVop{};
-
-    int numParticles  = path.getTrueNumParticles();
+    double freeKinetic = 0.0;
+    int numParticles = path.getTrueNumParticles();
     int numTimeSlices = endSlice - startSlice;
 
-    /* The total tail correction */
+    /* The interaction tail contributes to both V_int and the total energy. */
     double tailV = (1.0*numParticles*numParticles/path.boxPtr->volume)
                         * actionPtr->interactionPtr->tailV;
 
     /* The kinetic normalization factor */
     double kinNorm = constants()->fourLambdaTauInv() / (constants()->tau() * numTimeSlices);
 
-    /* The classical contribution to the kinetic energy per particle 
-     * including the chemical potential */
+    /* The normalization of the free-particle density matrix gives
+     * N*NDIM/(2*tau) for N particles. */
     double classicalKinetic = (0.5 * NDIM / constants()->tau()) * numParticles;
 
-    /* We first calculate the kinetic energy.  Even though there
-     * may be multiple mixing and swaps, it doesn't matter as we always
-     * just advance one time step at a time, as taken care of through the
-     * linking arrays.  This has been checked! */
+    /* Sum the squared displacements for the free-particle kinetic energy.
+     * getVelocity follows exchanges and applies the periodic boundaries. */
     beadLocator beadIndex;
     dVec vel;
     for (int slice = startSlice; slice < endSlice; slice++) {
-	beadIndex[0] = slice;
+        beadIndex[0] = slice;
         int numBeads = path.numBeadsAtSlice(slice);
         for (int ptcl = 0; ptcl < numBeads; ptcl++) {
             beadIndex[1] = ptcl;
             vel = path.getVelocity(beadIndex);
-            totK -= dot(vel,vel);
+            freeKinetic -= dot(vel,vel);
         }
     }
-    /* Normalize the accumulated link-action part */
-    totK *= kinNorm;
 
-    /* Now we compute the potential and kinetic energy using the thermodynamic estimator.
-     * The operator estimator is also computed on physical time slices. */ 
-    double t1 = 0.0;
-    double t2 = 0.0;
+    freeKinetic = classicalKinetic + freeKinetic*kinNorm;
 
-    for (int slice = startSlice; slice < endDiagSlice; slice++) {
-        t1 += sliceFactor[slice]*actionPtr->derivPotentialActionLambda(slice);
-        t2 += sliceFactor[slice]*actionPtr->derivPotentialActionTau(slice);
-        if (!(slice % actionPtr->period))
-            totVop  += sliceFactor[slice]*actionPtr->potential(slice);
+    double dUdtau = 0.0;
+    double totVext = 0.0;
+    double totVint;
+    double totK;
+    double totE;
+
+    /* Select by action name since a local action can also use full updates. */
+    if (actionPtr->getActionName() == "pair_product") {
+
+        double dUdlam = 0.0;
+
+        /* NonLocalAction returns the derivatives of the pair interaction.
+         * We include the external field separately on the same links. */
+        for (int slice = startSlice; slice < endSlice; ++slice) {
+            dUdtau += actionPtr->derivPotentialActionTau(slice);
+            dUdlam += actionPtr->derivPotentialActionLambda(slice);
+            totVext += externalLinkEnergy(slice);
+        }
+
+        dUdtau /= numTimeSlices;
+        totVext /= numTimeSlices;
+
+        /* At fixed pair potential, (lambda/tau)*dU/dlambda is the interaction
+         * correction to K. Subtract it from dU/dtau to obtain V_int. */
+        const double massTerm = constants()->lambda()*dUdlam
+            / (constants()->tau()*numTimeSlices);
+
+        totK = freeKinetic + massTerm;
+        totVint = dUdtau - massTerm + tailV;
+        totE = freeKinetic + dUdtau + totVext + tailV;
+    } else {
+
+        std::array<double,2> totVop{};
+
+        /* In PIGS the two ends of the central measurement window each carry
+         * half weight. In finite-temperature PIMC every slice has unit weight. */
+        const int pastLastSlice = PIGS ? endSlice + 1 : endSlice;
+        for (int slice = startSlice; slice < pastLastSlice; ++slice) {
+            const bool endpoint = PIGS && (slice == startSlice || slice == endSlice);
+            const double weight = endpoint ? 0.5 : 1.0;
+            dUdtau += weight*actionPtr->derivPotentialActionTau(slice);
+
+            /* The potential operator is measured only on physical slices. */
+            if (slice % actionPtr->period == 0)
+                totVop += weight*actionPtr->potential(slice);
+        }
+
+        /* There is one physical slice per action period in the slice average. */
+        totVop /= (numTimeSlices/actionPtr->period);
+        totVext = totVop[0];
+        totVint = totVop[1] + tailV;
+
+        /* Subtract the measured potential operator from the thermodynamic
+         * total energy to obtain the kinetic energy. */
+        totE = freeKinetic + dUdtau/numTimeSlices + tailV;
+        totK = totE - (totVext + totVint);
     }
 
-    t1 *= constants()->lambda()/(constants()->tau()*numTimeSlices);
-    t2 /= 1.0*numTimeSlices;
-
-    /* Normalize the action correction and the total potential*/
-    totVop /= (numTimeSlices/actionPtr->period);
-
-    /* Perform all the normalizations and compute the individual energy terms */
-    totK += (classicalKinetic + t1);
-    totV = t2 - t1 + tailV;
-    totVop[1] += tailV;
-
-    /* Now we accumulate the average total, kinetic and potential energy, 
-     * as well as their values per particles. */
+    /* Accumulate the kinetic energy and the external and interaction
+     * contributions to the potential energy. */
+    const double totV = totVext + totVint;
     estimator(estIndex["K"]) += totK;
     estimator(estIndex["V"]) += totV;
-    estimator(estIndex["V_ext"]) += totVop[0];
-    estimator(estIndex["V_int"]) += totVop[1];
+    estimator(estIndex["V_ext"]) += totVext;
+    estimator(estIndex["V_int"]) += totVint;
 
-    estimator(estIndex["E"]) += totK + totV;
-    estimator(estIndex["E_mu"]) += totK + totV - constants()->mu()*numParticles;
+    estimator(estIndex["E"]) += totE;
+    estimator(estIndex["E_mu"]) += totE - constants()->mu()*numParticles;
 
     /* Measure "per particle" estimators in the GCE */
     if (numParticles > 0) {
@@ -1017,7 +1091,7 @@ void EnergyEstimator::accumulate() {
 
         estimator(estIndex["K/N"]) += totK/(1.0*numParticles);
         estimator(estIndex["V/N"]) += totV/(1.0*numParticles);
-        estimator(estIndex["E/N"]) += (totK + totV)/(1.0*numParticles);
+        estimator(estIndex["E/N"]) += totE/(1.0*numParticles);
     }
 
     /* We have to modify the normalization in this case as we don't 

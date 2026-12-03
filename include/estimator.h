@@ -169,8 +169,9 @@ class TimeEstimator : public EstimatorBase {
 /** 
  * Computes the total energy via the thermodynamic estimator.
  *
- * Measures the total potential and kinetic energy, as well as the
- * per-particle values using the thermodynamic estimator.
+ * For local actions we measure the potential operator on physical time slices.
+ * For the pair-product action we use the tau and lambda derivatives of the
+ * pair action to measure the interaction energy.
  *
  * @see S. Jang, S. Jang and G.A. Voth, J. Chem. Phys. 115, 7832 (2001).
  * @see W. Janke and T. Sauer, J. Chem. Phys. 107, 15 (1997).
@@ -187,7 +188,10 @@ class EnergyEstimator: public EstimatorBase {
     
     private:
         void accumulate();      // Accumulate values
-                                
+
+        /* External energy on links starting at this slice */
+        double externalLinkEnergy(int slice) const;
+
         uint32 numPPAccumulated; ///< The number of per particle (PP) accumulated values
 
 };
