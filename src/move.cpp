@@ -142,6 +142,13 @@ MoveBase::MoveBase (Path &_path, ActionBase *_actionPtr, MTRand &_random,
 MoveBase::~MoveBase() {
 }
 
+/*************************************************************************//**
+ *  Use bead-by-bead worm tests for local actions unless full updates were requested.
+******************************************************************************/
+bool MoveBase::useBeadByBeadTests() const {
+    return actionPtr->local && !constants()->fullUpdates();
+}
+
 ///@cond DEBUG
 /*************************************************************************//**
  *  Print the current worm configuration after a move if DEBUG_WORM is
@@ -1491,7 +1498,7 @@ bool BisectionMove::attemptMove() {
     }
 
     /* We cannot perform this move at present when using a pair product action */
-    if (constants()->actionType() == "pair_product") {
+    if (!actionPtr->local) {
         return false;
     }
 
@@ -1549,7 +1556,8 @@ bool BisectionMove::attemptMove() {
         /* Reset the actions for this level*/
         oldAction = newAction = 0.0;
 
-        if (actionPtr->local) {
+        /* Batch the action evaluations at this level unless full updates were requested. */
+        if (!constants()->fullUpdates()) {
             std::vector<beadLocator> includedBeads;
             std::vector<int> includedIndices;
             std::vector<beadLocator> previousLevelBeads;
@@ -1796,8 +1804,7 @@ bool OpenMove::attemptMove() {
         path.worm.special1 = headBead;
         path.worm.special2 = tailBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/gapLength;
 
@@ -1983,8 +1990,7 @@ bool CloseMove::attemptMove() {
     /* The change in the number sector */
     double muShift = path.worm.gap*constants()->mu()*constants()->tau();
 
-    /* If we have a local action, perform single slice updates */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/path.worm.gap;
 
@@ -2169,8 +2175,7 @@ bool InsertMove::attemptMove() {
     tailBead = path.addBead(slice,path.boxPtr->randPosition(random));
     path.worm.special2 = tailBead;
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/wormLength;
 
@@ -2350,8 +2355,7 @@ bool RemoveMove::attemptMove() {
     if (norm < DBL_EPS)
         return false;
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (-log(norm) + muShift)/path.worm.length;
         deltaAction = 0.0;
@@ -2520,8 +2524,7 @@ bool AdvanceHeadMove::attemptMove() {
     path.worm.special1 = path.worm.head;
     path.worm.head.fill(XXX);
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/advanceLength;
 
@@ -2706,8 +2709,7 @@ bool AdvanceTailMove::attemptMove() {
         /* Mark the proposed tail as special */
         path.worm.special1 = tailBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/advanceLength;
 
@@ -2877,8 +2879,7 @@ bool RecedeHeadMove::attemptMove() {
         /* Set the proposed head as special */
         path.worm.special1 = headBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/recedeLength;
 
@@ -3046,8 +3047,7 @@ bool RecedeTailMove::attemptMove() {
     path.worm.special1 = path.worm.tail;
     path.worm.tail.fill(XXX);
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/recedeLength;
 

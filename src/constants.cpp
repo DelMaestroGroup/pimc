@@ -94,6 +94,7 @@ void ConstantParameters::initConstants(po::variables_map &params) {
 
     /* Do we want variable length diagonal updates? */
     varUpdates_ = params["var_updates"].empty();
+    fullUpdates_ = params["full_updates"].as<bool>();
     
     /* Set the particle number window */
     window_ = canonical_ && !params["window"].empty();

@@ -169,13 +169,11 @@ void evaluateExternalPotential(PotentialBase* potential,
 ******************************************************************************/
 ActionBase::ActionBase (const Path &_path, LookupTable &_lookup, 
         PotentialBase *_externalPtr, PotentialBase *_interactionPtr, 
-        WaveFunctionBase *_waveFunctionPtr, bool _local, std::string _name, 
-        double _endFactor, int _period) :
+        WaveFunctionBase *_waveFunctionPtr, bool _local, double _endFactor, int _period) :
     local(_local), 
     period(_period),
     externalPtr(_externalPtr),
     interactionPtr(_interactionPtr),
-    name(_name),
     lookup(_lookup),
     path(_path),
     waveFunctionPtr(_waveFunctionPtr),
@@ -427,10 +425,9 @@ void ActionBase::barePotentialAction (const std::vector<beadLocator> &beads,
 LocalAction::LocalAction (const Path &_path, LookupTable &_lookup, 
         PotentialBase *_externalPtr, PotentialBase *_interactionPtr, 
         WaveFunctionBase *_waveFunctionPtr, const std::array<double,2> &_VFactor, 
-        const std::array<double,2> & _gradVFactor, bool _local, std::string _name,
-        double _endFactor, int _period) :
+        const std::array<double,2> & _gradVFactor, double _endFactor, int _period) :
     ActionBase(_path,_lookup,_externalPtr,_interactionPtr,_waveFunctionPtr,
-            _local,_name,_endFactor,_period), 
+            true,_endFactor,_period),
     VFactor(_VFactor),
     gradVFactor(_gradVFactor)
 {
@@ -1742,9 +1739,8 @@ dVec LocalAction::gradU(const int slice) {
 ******************************************************************************/
 NonLocalAction::NonLocalAction (const Path &_path, LookupTable &_lookup, 
         PotentialBase *_externalPtr, PotentialBase *_interactionPtr, 
-        WaveFunctionBase *_waveFunctionPtr, bool _local, std::string _name) :
-    ActionBase(_path,_lookup,_externalPtr,_interactionPtr,_waveFunctionPtr,
-            _local,_name) 
+        WaveFunctionBase *_waveFunctionPtr) :
+    ActionBase(_path,_lookup,_externalPtr,_interactionPtr,_waveFunctionPtr,false)
 {
     NNbead.resize(constants()->initialNumParticles(),false);
 }

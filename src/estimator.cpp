@@ -1022,8 +1022,7 @@ void EnergyEstimator::accumulate() {
     double totK;
     double totE;
 
-    /* Select by action name since a local action can also use full updates. */
-    if (actionPtr->getActionName() == "pair_product") {
+    if (!actionPtr->local) {
 
         double dUdlam = 0.0;
 
@@ -1052,10 +1051,8 @@ void EnergyEstimator::accumulate() {
 
         /* In PIGS the two ends of the central measurement window each carry
          * half weight. In finite-temperature PIMC every slice has unit weight. */
-        const int pastLastSlice = PIGS ? endSlice + 1 : endSlice;
-        for (int slice = startSlice; slice < pastLastSlice; ++slice) {
-            const bool endpoint = PIGS && (slice == startSlice || slice == endSlice);
-            const double weight = endpoint ? 0.5 : 1.0;
+        for (int slice = startSlice; slice < endDiagSlice; ++slice) {
+            const double weight = sliceFactor[slice];
             dUdtau += weight*actionPtr->derivPotentialActionTau(slice);
 
             /* The potential operator is measured only on physical slices. */
@@ -1387,7 +1384,7 @@ void VirialEnergyEstimator::accumulate() {
 
     /* The bulk pressure tail uses the density of this configuration. */
     const double density = numParticles / path.boxPtr->volume;
-    const bool usePressureTail = dynamic_cast<const LocalAction *>(actionPtr) != nullptr &&
+    const bool usePressureTail = actionPtr->local &&
         dynamic_cast<const FreePotential *>(actionPtr->externalPtr) != nullptr;
     const double pressureTail = usePressureTail ?
         density*density*actionPtr->interactionPtr->tailP : 0.0;

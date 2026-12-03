@@ -39,9 +39,6 @@ bool isStringInVector(const std::string, const std::vector<std::string>&);
 /** 
  * Simulation Parameters.
  *
- * @see http://stackoverflow.com/questions/7174781/boost-program-options-notifier-for-options-with-no-value
- * in the future to change default value of no value options to be bool
- *
  */
 class Parameters {
     public: 

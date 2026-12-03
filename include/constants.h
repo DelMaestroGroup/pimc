@@ -113,6 +113,7 @@ class ConstantParameters
         bool gaussianEnsemble() const { return gaussianEnsemble_;}          ///< Get enesemble weight on/off
         double gaussianEnsembleSD() const { return gaussianEnsembleSD_;}    ///< Get enesemble weight standard dev.
         bool varUpdates() const {return varUpdates_;}                       ///< Fixed or variable length diagonal updates
+        bool fullUpdates() const {return fullUpdates_;}                     ///< Use full-segment worm acceptance
 
         int Mbar() {return Mbar_;}                      ///< Get Mbar
         int b() {return b_;}                            ///< Get bisection level
@@ -198,6 +199,7 @@ class ConstantParameters
         bool gaussianEnsemble_;     // Are we using gaussian ensemble weight?
         double gaussianEnsembleSD_; // Standard deviation of ensemble weight
         bool varUpdates_;           // Perform variable length diagonal updates
+        bool fullUpdates_;          // Request full updates for a local action
 
         std::string  id_;                // The unique simulation UUID
                                          //

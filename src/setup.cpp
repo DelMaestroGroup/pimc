@@ -97,10 +97,7 @@ void Parameters::print() {
         if (!par.second.empty()) {
             std::string key = par.first;
             std::cout << key << ":\t";
-            if (type.at(key) == typeid(bool))
-                std::cout << params.count(key);
-            else
-                extract[par.first](par.second);
+            extract[par.first](par.second);
             std::cout << std::endl;
         }
     }
@@ -131,8 +128,8 @@ void Parameters::setupCommandLine(boost::ptr_map<std::string,po::options_descrip
 
         /* insert the option for each possible data type */
         if (type.at(key) == typeid(bool))
-            option.add_options()(label.c_str(),helpMessage[key].c_str());
-            /* option.add_options()(label.c_str(),po::bool_switch()->default_value(false),helpMessage[key].c_str()); */
+            option.add_options()(label.c_str(),po::value<bool>()->zero_tokens()->implicit_value(true),
+                    helpMessage[key].c_str());
         else if (type.at(key) == typeid(double))
             option.add_options()(label.c_str(),initValue<double>(key),helpMessage[key].c_str());
         else if (type.at(key) == typeid(int))
@@ -440,7 +437,7 @@ void Setup::initParameters() {
     params.add<double>("move_close_share", "close/remove share of the off-diagonal worm move probability",oClass,0.375);
     params.add<double>("move_advance_share", "advance/recede share after allocating close/remove moves",oClass,0.60);
     params.add<std::string>("action", str(format("action type:\n%s") % actionNames).c_str(),oClass,"gsf");
-    params.add<bool>("full_updates", "perform full staging updates",oClass);
+    params.add<bool>("full_updates", "use full-segment worm tests and finite-temperature staging",oClass,false);
     params.add<bool>("var_updates", "perform variable length diagonal updates",oClass);
     params.add<bool>("staging", "perform staging instead of bisection for the diagonal update",oClass);
     params.add<int>("max_winding", "the maximum winding number to sample",oClass,1);
@@ -1258,7 +1255,7 @@ ActionBase * Setup::action(const Path &path, LookupTable &lookup,
     /* Non Local Actions */
     if (constants()->actionType() == "pair_product") {
         actionPtr = new NonLocalAction(path,lookup,externalPotentialPtr,
-                interactionPotentialPtr,waveFunctionPtr,false,constants()->actionType());   
+                interactionPotentialPtr,waveFunctionPtr);
     }
     /* Local Actions */
     else {
@@ -1287,12 +1284,9 @@ ActionBase * Setup::action(const Path &path, LookupTable &lookup,
             period = 2;
         }
 
-        /* Do we want to use full staging moves? */
-        bool local = !params("full_updates");
-
         actionPtr = new LocalAction(path,lookup,externalPotentialPtr,
-                interactionPotentialPtr,waveFunctionPtr,VFactor,gradVFactor,local,
-                constants()->actionType(),constants()->endFactor(),period);
+                interactionPotentialPtr,waveFunctionPtr,VFactor,gradVFactor,
+                constants()->endFactor(),period);
     }
 
     return actionPtr;
@@ -1340,8 +1334,7 @@ boost::ptr_vector<MoveBase>* Setup::moves(Path &path, ActionBase *actionPtr,
     else {
 
         /* We potentially replace bisection with staging */
-        if ( params("full_updates") || params("staging") ||
-                (params["action"].as<std::string>() == "pair_product") ||
+        if ( constants()->fullUpdates() || params("staging") || !actionPtr->local ||
                 (params["max_winding"].as<int>() > 1)  ) 
            {
 
