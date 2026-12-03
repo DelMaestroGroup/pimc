@@ -14,6 +14,8 @@
 #include "factory.h"
 #include "gpkernel.h"
 
+#include <boost/math/quadrature/gauss.hpp>
+#include <boost/math/quadrature/gauss_kronrod.hpp>
 #include <boost/math/special_functions/ellint_1.hpp>
 #include <boost/math/special_functions/ellint_2.hpp>
 
@@ -78,7 +80,7 @@ REGISTER_INTERACTION_POTENTIAL(  "patkowski",  PatkowskiPotential, GET_SETUP(), 
 REGISTER_INTERACTION_POTENTIAL(       "H2LJ",                H2LJ, GET_SETUP(), setup.get_cell())
 REGISTER_INTERACTION_POTENTIAL(  "szalewicz",  SzalewiczPotential, GET_SETUP(), setup.get_cell())
 REGISTER_INTERACTION_POTENTIAL(   "harmonic",   HarmonicPotential, GET_SETUP(), setup.params["omega"].as<double>())
-REGISTER_INTERACTION_POTENTIAL(     "dipole",     DipolePotential,  NO_SETUP())
+REGISTER_INTERACTION_POTENTIAL(     "dipole",     DipolePotential, GET_SETUP(), setup.get_cell())
 
 /**************************************************************************//**
  * Register external potentials
@@ -105,6 +107,67 @@ REGISTER_EXTERNAL_POTENTIAL("ShirkovBenzene2024", ShirkovBenzene, GET_SETUP(), s
 REGISTER_EXTERNAL_POTENTIAL("gp_he_benzene", GPHeBenzenePotential, GET_SETUP(), setup.get_cell(), setup.gp_params)
 #endif
 
+
+/* These helper functions are all used for computing tail corrections to the pressure
+ * and energy. */
+namespace {
+
+/* The full-box tail starts at the faces of an equal-sided periodic prism. */
+bool hasFullBoxTail(const Container& cell) {
+    const auto *box = dynamic_cast<const Prism *>(&cell);
+    return box && box->fullyPeriodic && all(box->side, box->side[0])
+            && constants()->rc() >= box->maxSep;
+}
+
+/* Integral of r^(-power) outside the box. Rows are dimensions 1, 2, 3
+ * and columns are the even powers 6, 8, 10, 12 on the unit half-side box. */
+double boxPowerIntegral(int power, double halfSide) {
+    static constexpr double integral[3][4] = {
+        {2.0/5.0,           2.0/7.0,           2.0/9.0,           2.0/11.0},
+        {1.089048622548086, 0.632804790304492, 0.423090643637323, 0.307125263418873},
+        {2.509382711751091, 1.141256788275191, 0.644725858769434, 0.410649703576274}
+    };
+    assert(power >= 6 && power <= 12 && power % 2 == 0);
+    return integral[NDIM - 1][(power - 6)/2]*std::pow(halfSide, NDIM - power);
+}
+
+/* Average a radial function over a box face using reflection symmetry. */
+template <class Function>
+double boxFaceAverage(double halfSide, const Function& f) {
+    using Gauss = boost::math::quadrature::gauss<double,30>;
+    const auto row = [&](double t) {
+        const auto column = [&](double s) {
+            return f(halfSide*std::sqrt(1.0 + s*s + t*t));
+        };
+        if constexpr (NDIM >= 2)
+            return Gauss::integrate(column, 0.0, 1.0);
+        return column(0.0);
+    };
+    if constexpr (NDIM == 3)
+        return Gauss::integrate(row, 0.0, 1.0);
+    return row(0.0);
+}
+
+/* Mean-field energy and pressure coefficients for a convergent radial tail. */
+template <class Potential>
+std::pair<double,double> fullBoxRadialTail(const Container& box, const Potential& v) {
+    const double halfSide = 0.5*box.side[0];
+    const auto radialIntegral = [&](double faceRadius) {
+        /* u = faceRadius/r maps the exterior of each face to the unit interval. */
+        const auto integrand = [&](double u) {
+            return v(faceRadius/u)/std::pow(u, NDIM + 1);
+        };
+        using Quadrature = boost::math::quadrature::gauss_kronrod<double,31>;
+        return Quadrature::integrate(integrand, 0.0, 1.0, 10, 1.0e-10);
+    };
+    const double energy = 0.5*box.volume*NDIM*boxFaceAverage(halfSide, radialIntegral);
+    /* Integrating r*dV/dr by parts adds the value on the box faces. */
+    const double pressure = energy + 0.5*box.volume*boxFaceAverage(halfSide, v);
+    return {energy, pressure};
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // POTENTIAL BASE CLASS ------------------------------------------------------
@@ -114,7 +177,7 @@ REGISTER_EXTERNAL_POTENTIAL("gp_he_benzene", GPHeBenzenePotential, GET_SETUP(), 
 /**************************************************************************//**
  * Constructor.
 ******************************************************************************/
-PotentialBase::PotentialBase () : tailV(0.0) {
+PotentialBase::PotentialBase () : tailV(0.0), tailP(0.0) {
 
 }
 
@@ -663,12 +726,19 @@ SutherlandPotential::~SutherlandPotential() {
  *  Constructor.
  * 
 ******************************************************************************/
-DipolePotential::DipolePotential() : PotentialBase() 
+DipolePotential::DipolePotential(const Container *box) : PotentialBase()
 {
-    /* if (NDIM==2) { */
-    /*     int N = constants()->initialNumParticles(); */
-    /*     tailV = M_PI * N * N / (constants()->L() * constants()->L() * constants()->rc()); */
-    /* } */
+    /* The isotropic 1/r^3 tail diverges logarithmically in three dimensions. */
+    if constexpr (NDIM < 3) {
+        if (box && hasFullBoxTail(*box)) {
+            const double halfSide = 0.5*box->side[0];
+            if constexpr (NDIM == 1)
+                tailV = 0.5/(halfSide*halfSide);
+            else
+                tailV = 2.0*std::sqrt(2.0)/halfSide;
+            tailP = (3.0/NDIM)*tailV;
+        }
+    }
 }
 
 /**************************************************************************//**
@@ -1761,7 +1831,7 @@ AzizPotential::AzizPotential(const int year, const Container *_boxPtr) :
      * https://doi.org/10.1080/00268978700101941 */
     else if (year == 1987) {
         epsilon = 10.948; // K
-        rm      = 2.9673; // Å
+        rm      = 2.963; // Å
         D       = 1.4826;
         alpha   = 10.43329537;
         beta    = -2.27965105;
@@ -1804,6 +1874,16 @@ AzizPotential::AzizPotential(const int year, const Container *_boxPtr) :
     double t4 = C10*pow(rmorc,7.0)/7.0;
     
     tailV = 2.0*M_PI*epsilon*(-rm*rm*rm*(t2+t3+t4));
+
+    if (hasFullBoxTail(*_boxPtr)) {
+        const double halfSide = 0.5*_boxPtr->side[0];
+        const double term6  =  6.0*C6*std::pow(rm,6)*boxPowerIntegral(6,halfSide);
+        const double term8  =  8.0*C8*std::pow(rm,8)*boxPowerIntegral(8,halfSide);
+        const double term10 = 10.0*C10*std::pow(rm,10)*boxPowerIntegral(10,halfSide);
+
+        /* The missing pair virial is -rho^2/(2*d) times the integral of r*dV/dr. */
+        tailP = -epsilon*(term6 + term8 + term10)/(2.0*NDIM);
+    }
 }
 
 /**************************************************************************//**
@@ -1938,6 +2018,13 @@ H2LJ::H2LJ(const Container *_boxPtr) : PotentialBase(), TabulatedPotential()
      double prefactor = (8.0/3.0)*M_PI*EPSILON*(SIGMA*SIGMA*SIGMA);
      tailV = prefactor*term;
 
+     if (hasFullBoxTail(*_boxPtr)) {
+         const double halfSide = 0.5*_boxPtr->side[0];
+         const double repulsive = 12.0*std::pow(SIGMA,12)*boxPowerIntegral(12,halfSide);
+         const double attractive = 6.0*std::pow(SIGMA,6)*boxPowerIntegral(6,halfSide);
+         tailP = 4.0*EPSILON*(repulsive - attractive)/(2.0*NDIM);
+     }
+
  }
 
  /**************************************************************************/
@@ -2062,6 +2149,12 @@ H2LJ::H2LJ(const Container *_boxPtr) : PotentialBase(), TabulatedPotential()
      }
 
      tailV = 2.0*M_PI*poly;
+
+     if (hasFullBoxTail(*_boxPtr)) {
+         const auto tail = fullBoxRadialTail(*_boxPtr,
+                 [this](double r) { return valueV(r); });
+         tailP = tail.second;
+     }
 
  }
 
@@ -2193,6 +2286,14 @@ PatkowskiPotential::PatkowskiPotential(const Container *_boxPtr)
     const double rc5 = rc3*rc*rc;
     const double rc7 = rc5*rc*rc;
     tailV = 2.0 * M_PI * (C6_K/(3.0*rc3) + C8_K/(5.0*rc5) + C10_K/(7.0*rc7));
+
+    if (hasFullBoxTail(*_boxPtr)) {
+        /* Use the signed asymptotic dispersion coefficients of the potential. */
+        const double halfSide = 0.5*_boxPtr->side[0];
+        tailP = (6.0*C6_K*boxPowerIntegral(6,halfSide)
+               + 8.0*C8_K*boxPowerIntegral(8,halfSide)
+               + 10.0*C10_K*boxPowerIntegral(10,halfSide))/(2.0*NDIM);
+    }
 }
 
 // Destructor.
@@ -2376,29 +2477,15 @@ SzalewiczPotential::SzalewiczPotential(const Container *_boxPtr) : PotentialBase
     // initLookupTable(0.00005*rm,L);
     initLookupTable((1.0E-6)*rm,L);
     
-    // FIXME fix the tail correction
-    /* Now we compute the tail correction */
-    /*
-    L *= 1.8897261254578281; // Convert L to Bohr
-    double t1 = 0.0;
-    
-    t1 -= exp(-a * L)*((pow(a,2)*Pn[0])+(a*(1+(a*L))*Pn[1])+((2+((a*L)*(2+(a*L))))*Pn[2]))/(pow(a,3));
-    t1 += exp(-b*L)*L*((2*Qn[0])+(L*Qn[1]))/2;
-
-    double t2 = 0.0;
-    double eL = eta*L;
-    for (int n = 3; n < 17; n++){
-            t2 += exp(- eL) * pow(L,-n) * ((pow(eL,n)*(eL+1)) + (exp(eL)*eL*fn(eL,n)*factorials[n])) * Cn[n]/((n-1)*eta*factorials[n]);
+    /* The r^-3 term gives a finite bulk tail only in one and two dimensions. */
+    if constexpr (NDIM < 3) {
+        if (hasFullBoxTail(*_boxPtr)) {
+            const auto tail = fullBoxRadialTail(*_boxPtr,
+                    [this](double r) { return valueV(r); });
+            tailV = tail.first;
+            tailP = tail.second;
+        }
     }
-    
-    tailV = -t1 - t2;
-    tailV *= 315774.65;
-    std::cout << tailV << std::endl;
-    std::cout << t1*315774.65 << std::endl;
-    std::cout << t2*315774.65 << std::endl;
-
-    exit(1);
-    */
 }
 
 /**************************************************************************//**

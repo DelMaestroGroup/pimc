@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -1446,132 +1447,83 @@ dMat LocalAction::tMatrix(const int slice) {
 double LocalAction::rDOTgradUterm1(const int slice) {
 
     eo = slice % 2;
-    int numParticles = path.numBeadsAtSlice(slice);
+    const int numParticles = path.numBeadsAtSlice(slice);
 
     /* The two interacting particles */
     beadLocator bead1;
     bead1[0] = bead2[0] = slice;
 
-    dVec gVi, gV;
     double rDotgV = 0.0;
 
     /* We loop over the first bead */
-    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-        gVi = dVec{};
+    for (bead1[1] = 0; bead1[1] < numParticles; ++bead1[1]) {
+
+        /* The external component */
+        rDotgV += dot(path(bead1),externalPtr->gradV(path(bead1)));
+
         /* Sum potential of bead1 interacting with all other beads at
          * a given time slice.*/
-        for (bead2[1] = 0; bead2[1] < numParticles; bead2[1]++) {
+        for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; ++bead2[1]) {
 
-            /* Avoid self interactions */
-            if (!all(bead1, bead2)) {
-
-                /* The interaction component of the force */
-                gVi += interactionPtr->gradV(path.getSeparation(bead1,bead2));
-            } 
+            /* The interaction component of the force */
+            const dVec rij = path.getSeparation(bead1,bead2);
+            rDotgV += dot(rij,interactionPtr->gradV(rij));
         } // end bead2
         
-        /* Now add the external component */
-        gV = (externalPtr->gradV(path(bead1)) + gVi);
-
-        rDotgV += dot(gV, path(bead1));
-
     } // end bead1
 
     return (VFactor[eo]*constants()->tau()*rDotgV);
 }
 
 /**************************************************************************//**
- *  Return the sum over particles at a given time slice of the 
- *  gradient of the action potential for a single bead dotted into the
- *  bead's position.  Used for regular virial energy and thermodynamic
- *  pressure.
- *  
- *  NOTE:  This is the second term
+ *  Return the dilation derivative of the force-squared action correction.
+ *  Assumes central pair interactions and a free external potential.
  *
- *  This includes both the external and interaction potentials.
+ *  TODO(pressure): Add the external gradient and its dilation derivative,
+ *  retaining mixed external/pair terms. Include explicit geometry
+ *  derivatives for the chosen wall/cell deformation.
 ******************************************************************************/
 double LocalAction::rDOTgradUterm2(const int slice) {
 
     eo = slice % 2;
-    int numParticles = path.numBeadsAtSlice(slice);
+    if (gradVFactor[eo] <= EPS)
+        return 0.0;
 
-    /* The two interacting particles */
-    beadLocator bead1;
+    if (dynamic_cast<FreePotential*>(externalPtr) == nullptr)
+        throw std::runtime_error("Pressure GSF derivative requires external=free");
+
+    const int numParticles = path.numBeadsAtSlice(slice);
+
+    /* Total gradients and their dilation derivatives */
+    std::vector<dVec> grad(numParticles, dVec{});
+    std::vector<dVec> dilationGrad(numParticles, dVec{});
+
+    beadLocator bead1, bead2;
     bead1[0] = bead2[0] = slice;
 
-    dVec gVi, gVe, gV, g2V;
+    /* Sum over distinct pairs */
+    for (int i = 0; i < numParticles; ++i) {
+        bead1[1] = i;
+        for (int j = i + 1; j < numParticles; ++j) {
+            bead2[1] = j;
+            const dVec rij = path.getSeparation(bead1,bead2);
+            const dVec gij = interactionPtr->gradV(rij);
 
-    double term2 = 0.0;
-    if (gradVFactor[eo] > EPS){
+            /* Requires the radial second derivative */
+            const dVec dgij = interactionPtr->grad2V(rij)*rij;
 
-        /* constants for tMatrix */
-        dVec rDiff{};
-        double rmag = 0.0;
-        double d2V = 0.0;
-        double dV = 0.0;
-        double dVe = 0.0;
-        double dVi = 0.0;
-        double g2Vi = 0.0;
-        double g2Ve = 0.0;
-
-        /* We loop over the first bead */
-        for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-            gV = dVec{};
-            g2V = dVec{};
-            dMat tMat{}; // tMat(row, col)
-            dVec gVdotT{};
-
-            /* compute external potential derivatives */
-            gVe = externalPtr->gradV(path(bead1));
-            dVe = sqrt(dot(gVe,gVe));
-            g2Ve = externalPtr->grad2V(path(bead1));
-
-            gV += gVe;  // update full slice gradient at bead1
-
-            /* Sum potential of bead1 interacting with all other beads at
-             * a given time slice.*/
-            for (bead2[1] = 0; bead2[1] < numParticles; bead2[1]++) {
-
-                /* separation vector */
-                rDiff = path.getSeparation(bead1, bead2);
-                rmag = sqrt(dot(rDiff,rDiff));
-
-                /* Avoid self interactions */
-                if (!all(bead1, bead2)) {
-
-                    /* Compute interaction potential derivatives */
-                    gVi = interactionPtr->gradV(rDiff);
-                    dVi = sqrt(dot(gVi,gVi));
-                    g2Vi = interactionPtr->grad2V(rDiff);
-                    
-                    /* total derivatives between bead1 and bead2 at bead1 */
-                    dV = dVi + dVe;
-                    d2V = g2Vi + g2Ve;
-
-                    /* compute the T-matrix for bead1 interacting with bead2 */
-                    for (int a=0; a<NDIM; a++){
-                        for (int b=0; b<NDIM; b++){
-                            tMat[a][b] += rDiff[a]*rDiff[b]*d2V/(rmag*rmag)
-                                - rDiff[a]*rDiff[b]*dV/pow(rmag,3);
-                            if (a == b)
-                                tMat[a][b] += dV/rmag;
-                        }
-                    }   // end T-matrix 
-                    
-                    gV += gVi;  // update full slice gradient at bead1
-
-                }   
-            }   // end bead2
-
-	    apply_matrix_vector_product(gVdotT, gV, tMat);
-            term2 += dot(gVdotT, path(bead1));
-
-        }   // end bead1
-
-        term2 *= (2.0 * gradVFactor[eo] * pow(tau(),3) * constants()->lambda());
+            grad[i] += gij;
+            grad[j] -= gij;
+            dilationGrad[i] += dgij;
+            dilationGrad[j] -= dgij;
+        }
     }
 
-    return (term2);
+    double term2 = 0.0;
+    for (int i = 0; i < numParticles; ++i)
+        term2 += dot(grad[i],dilationGrad[i]);
+
+    return (2.0*gradVFactor[eo]*constants()->lambda()*pow(tau(),3)*term2);
 }
 
 /**************************************************************************//**
@@ -1619,8 +1571,7 @@ double LocalAction::deltadotgradUterm1(const int slice) {
         /* Now add the external component */
         gVe += externalPtr->gradV(path(bead1));
         
-        /* Compute deviation of bead from COM of worldline, 
-         * WITHOUT mirror image conv. */
+        /* Unwrap the worldline window by summing minimum-image links. */
         dVec runTotMore{};
         dVec runTotLess{};
         dVec COM{};
@@ -1643,9 +1594,9 @@ double LocalAction::deltadotgradUterm1(const int slice) {
         }
         COM /= (2.0*virialWindow);
 
-        delta = pos1 - COM; // end delta computation.
-        path.boxPtr->putInBC(delta);
-        
+        /* Keep the displacement unwrapped to match the kinetic virial term. */
+        delta = pos1 - COM;
+
         gV += (gVe + gVi);
 
         rDotgV += dot(gV, delta);
@@ -1656,126 +1607,79 @@ double LocalAction::deltadotgradUterm1(const int slice) {
 }
 
 /**************************************************************************//**
- *  Return the sum over particles at a given time slice of the 
- *  gradient of the action potential for a single bead dotted into the
- *  bead's position minus the center of mass of the WL that it belongs to. 
- *  
- *  NOTE:  This is the second term
- *
- *  This includes both the external and interaction potentials.
+ *  Return the derivative of the force-squared action along the centroid
+ *  displacements. Assumes a free external potential and central pairs
+ *  with grad2V supplying the radial second derivative.
 ******************************************************************************/
 double LocalAction::deltadotgradUterm2(const int slice) {
 
     eo = slice % 2;
-    int numParticles = path.numBeadsAtSlice(slice);
-    int virialWindow = constants()->virialWindow();
+    if (gradVFactor[eo] <= EPS)
+        return 0.0;
 
-    /* The two interacting particles */
-    beadLocator bead1, beadNext, beadPrev, beadNextOld, beadPrevOld;
-    bead1[0] = bead2[0] = slice;
+    if (dynamic_cast<FreePotential*>(externalPtr) == nullptr)
+        throw std::runtime_error("Centroid GSF derivative requires external=free");
 
-    dVec gVi, gVe, gV, g2V, delta;
+    const int numParticles = path.numBeadsAtSlice(slice);
+    const int virialWindow = constants()->virialWindow();
+    std::vector<dVec> delta(numParticles);
 
-    double term2 = 0.0;
-    if (gradVFactor[eo] > EPS){
+    /* Compute each displacement from the unwrapped worldline window. */
+    for (int i = 0; i < numParticles; ++i) {
+        const beadLocator bead1{slice,i};
+        beadLocator beadNextOld = bead1;
+        beadLocator beadPrevOld = bead1;
+        const dVec pos1 = path(bead1);
+        dVec runTotMore{}, runTotLess{}, COM{};
+        for (int gamma = 0; gamma < virialWindow; ++gamma) {
+            const beadLocator beadNext = path.next(bead1,gamma);
+            const beadLocator beadPrev = path.prev(bead1,gamma);
+            runTotMore += path.getSeparation(beadNext,beadNextOld);
+            runTotLess += path.getSeparation(beadPrev,beadPrevOld);
+            COM += (pos1 + runTotMore) + (pos1 + runTotLess);
+            beadNextOld = beadNext;
+            beadPrevOld = beadPrev;
+        }
+        COM /= (2.0*virialWindow);
 
-        /* constants for tMatrix */
-        dVec rDiff{};
-        double rmag = 0.0;
-        double d2V = 0.0;
-        double dV = 0.0;
-        double dVe = 0.0;
-        double dVi = 0.0;
-        double g2Vi = 0.0;
-        double g2Ve = 0.0;
-
-        /* We loop over the first bead */
-        for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-            gV    = dVec{};
-            g2V   = dVec{};
-            delta = dVec{};
-            dMat tMat{}; // tMat(row, col)
-            dVec gVdotT{};
-
-            /* compute external potential derivatives */
-            gVe = externalPtr->gradV(path(bead1));
-            dVe = sqrt(dot(gVe,gVe));
-            g2Ve = externalPtr->grad2V(path(bead1));
-
-            gV += gVe;  // update full slice gradient at bead1
-
-            /* Sum potential of bead1 interacting with all other beads at
-             * a given time slice.*/
-            for (bead2[1] = 0; bead2[1] < numParticles; bead2[1]++) {
-
-                /* separation vector */
-                rDiff = path.getSeparation(bead1, bead2);
-                rmag = sqrt(dot(rDiff,rDiff));
-
-                /* Avoid self interactions */
-                if (!all(bead1, bead2)) {
-
-                    /* Compute interaction potential derivatives */
-                    gVi = interactionPtr->gradV(rDiff);
-                    dVi = sqrt(dot(gVi,gVi));
-                    g2Vi = interactionPtr->grad2V(rDiff);
-                    
-                    /* total derivatives between bead1 and bead2 at bead1 */
-                    dV = dVi + dVe;
-                    d2V = g2Vi + g2Ve;
-
-                    /* compute the T-matrix for bead1 interacting with bead2 */
-                    for (int a=0; a<NDIM; a++){
-                        for (int b=0; b<NDIM; b++){
-                            tMat[a][b] += rDiff[a]*rDiff[b]*d2V/(rmag*rmag)
-                                - rDiff[a]*rDiff[b]*dV/pow(rmag,3);
-                            if (a == b)
-                                tMat[a][b] += dV/rmag;
-                        }
-                    }   // end T-matrix 
-                    
-                    gV += gVi;  // update full slice gradient at bead1
-
-                }   
-            }   // end bead2
-
-	    apply_matrix_vector_product(gVdotT, gV, tMat);
-            
-            /* Compute deviation of bead from COM of worldline, 
-             * WITHOUT mirror image conv.*/
-            dVec runTotMore{};
-            dVec runTotLess{};
-            dVec COM{};
-            dVec pos1 = path(bead1);
-            beadNextOld = bead1;
-            beadPrevOld = bead1;
-            for (int gamma = 0; gamma < virialWindow; gamma++) {
-                // move along worldline to next (previous) bead
-                beadNext = path.next(bead1, gamma);
-                beadPrev = path.prev(bead1, gamma);
-                // keep running total of distance from first bead
-                // to the current beads of interest
-                runTotMore += path.getSeparation(beadNext, beadNextOld);
-                runTotLess += path.getSeparation(beadPrev, beadPrevOld);
-                // update center of mass of WL
-                COM += (pos1 + runTotMore) + (pos1 + runTotLess);
-                // store current bead locations
-                beadNextOld = beadNext;
-                beadPrevOld = beadPrev;
-            }
-            COM /= (2.0*virialWindow);
-            delta = pos1 - COM; // end delta computation.
-           
-            path.boxPtr->putInBC(delta);
-
-            term2 += dot(gVdotT, delta);
-
-        }   // end bead1
-
-        term2 *= (2.0 * gradVFactor[eo] * pow(tau(),3) * constants()->lambda());
+        /* Keep the displacement unwrapped to match the kinetic virial term. */
+        delta[i] = pos1 - COM;
     }
 
-    return (term2);
+    std::vector<dVec> grad(numParticles, dVec{});
+    std::vector<dVec> deltaGrad(numParticles, dVec{});
+    for (int i = 0; i < numParticles; ++i) {
+        const beadLocator bead1{slice,i};
+        for (int j = i + 1; j < numParticles; ++j) {
+            const dVec rij = path.getSeparation(bead1,{slice,j});
+            const double rmag = sqrt(dot(rij,rij));
+            /* Coincident particles have equal total gradients in a free field. */
+            if (rmag == 0.0)
+                continue;
+
+            const dVec gij = interactionPtr->gradV(rij);
+            const dVec rhat = rij/rmag;
+            const double dV = dot(gij,rhat); // signed radial derivative
+            const double d2V = interactionPtr->grad2V(rij);
+
+            /* Apply the pair Hessian to the relative displacement. */
+            const dVec relativeDelta = delta[i] - delta[j];
+            const dVec dgij = (dV/rmag)*relativeDelta
+                + (d2V - dV/rmag)*dot(rhat,relativeDelta)*rhat;
+
+            /* The pair changes the two particle gradients with opposite signs. */
+            grad[i] += gij;
+            grad[j] -= gij;
+            deltaGrad[i] += dgij;
+            deltaGrad[j] -= dgij;
+        }
+    }
+
+    double term2 = 0.0;
+    for (int i = 0; i < numParticles; ++i)
+        term2 += dot(grad[i],deltaGrad[i]);
+
+    return (2.0*gradVFactor[eo]*constants()->lambda()*pow(tau(),3)*term2);
 }
 
 /*************************************************************************//**
