@@ -1847,9 +1847,8 @@ bool OpenMove::attemptMove() {
         /* otherwise, perform a full trajctory update */
         else {
 
-            /* We now compute the potential energy of the beads that would be
-             * removed if the worm is inserted */
-            oldAction = actionPtr->potentialAction(headBead,tailBead);
+            /* Compute the action removed when we open the gap. */
+            oldAction = actionPtr->segmentedPotentialAction(headBead,tailBead);
 
             /* Now perform the metropolis acceptance test based on removing a chunk of
              * worldline. */
@@ -2050,7 +2049,7 @@ bool CloseMove::attemptMove() {
         path.prev(path.worm.tail) = beadIndex;
 
         /* Compute the action for the new trajectory */
-        newAction = actionPtr->potentialAction(headBead,tailBead);
+        newAction = actionPtr->segmentedPotentialAction(headBead,tailBead);
 
         /* Perform the metropolis test */
         if ( random.rand() < norm*exp(-newAction + muShift) )  {
@@ -2749,7 +2748,7 @@ bool AdvanceTailMove::attemptMove() {
         /* Otherwise, perform a full trajectory update */
         else {
             /* Compute the old action for the path to be removed */
-            oldAction = actionPtr->potentialAction(path.worm.tail,tailBead);
+            oldAction = actionPtr->segmentedPotentialAction(path.worm.tail,tailBead);
 
             /* Perform the metropolis test */
             if ( random.rand() < norm*exp(oldAction - muShift) )  {
@@ -3101,7 +3100,7 @@ bool RecedeTailMove::attemptMove() {
         path.worm.tail = tailBead;
 
         /* Get the action for the proposed path */
-        newAction = actionPtr->potentialAction(tailBead,path.worm.special1);
+        newAction = actionPtr->segmentedPotentialAction(tailBead,path.worm.special1);
 
         /* Perform the metropolis test */
         if ( random.rand() < norm*exp(-newAction + muShift)) {
@@ -3714,7 +3713,7 @@ bool SwapTailMove::attemptMove() {
                         beadIndex = path.next(beadIndex);
                     } while (!all(beadIndex, path.next(swap)));
 
-                    oldAction = actionPtr->potentialAction(pivot,swap);
+                    oldAction = actionPtr->segmentedPotentialAction(pivot,swap);
 
                     /* Because the staging algorithm requires that we move foward
                      * and backward in imaginary time (for periodic boundary conditions)
@@ -3747,7 +3746,7 @@ bool SwapTailMove::attemptMove() {
                         beadIndex = path.next(beadIndex);
                     } while (!all(beadIndex, path.next(path.worm.special1)));
 
-                    newAction = actionPtr->potentialAction(pivot,path.worm.special1);
+                    newAction = actionPtr->segmentedPotentialAction(pivot,path.worm.special1);
 
                     /* Perform the Metropolis test */
                     if ( random.rand() < exp(-(newAction - oldAction))) {

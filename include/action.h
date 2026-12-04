@@ -48,6 +48,9 @@ class ActionBase {
         virtual double potentialAction (const std::vector<beadLocator> &);
         virtual double potentialAction (const beadLocator &) { return 0.0; }
 
+        /* The potential action on a connected worm segment */
+        double segmentedPotentialAction (const beadLocator &, const beadLocator &);
+
         /* The bare potential action and its correction */
         virtual double barePotentialAction (const beadLocator &) { return 0.0; }
         virtual void barePotentialAction (const std::vector<beadLocator> &, std::vector<double> &);

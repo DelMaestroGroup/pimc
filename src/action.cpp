@@ -405,6 +405,25 @@ double ActionBase::potentialAction (const std::vector<beadLocator> &beads) {
     return totU;
 }
 
+/**************************************************************************//**
+ *  Return the potential action for a worm segment with one or more links.
+ *
+ *  A local action includes both endpoint beads. For a pair-product action
+ *  each bead contributes its outgoing link, so the last link in the segment
+ *  starts at the bead immediately before endBead.
+ *
+ *  @param startBead the first bead of the segment
+ *  @param endBead the last bead of the segment
+******************************************************************************/
+double ActionBase::segmentedPotentialAction (const beadLocator &startBead,
+        const beadLocator &endBead) {
+
+    if (local)
+        return potentialAction(startBead,endBead);
+
+    return potentialAction(startBead,path.prev(endBead));
+}
+
 void ActionBase::barePotentialAction (const std::vector<beadLocator> &beads,
         std::vector<double> &values) {
 
