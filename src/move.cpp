@@ -758,8 +758,11 @@ bool EndStagingMove::attemptMove() {
     numAttempted++;
     totAttempted++;
     
-    /* Get the current action for the path segment to be updated */
-    oldAction = actionPtr->potentialAction(leftBead,rightBead);
+    /* For a right-moving non-local update, the first changed link starts at
+     * the fixed pivot.  Keep the end bead in the sum for its trial wave function. */
+    const beadLocator firstActionBead = (!leftMoving && !actionPtr->local)
+        ? pivotIndex : leftBead;
+    oldAction = actionPtr->potentialAction(firstActionBead,rightBead);
     
     /* Perorm the staging update, generating the new path and updating bead
      * positions, while storing the old one */
@@ -795,7 +798,7 @@ bool EndStagingMove::attemptMove() {
     if (!movedIntoSubregionB){
     
         /* Get the new action for the updated path segment */
-        newAction = actionPtr->potentialAction(leftBead,rightBead);
+        newAction = actionPtr->potentialAction(firstActionBead,rightBead);
         
         /* The metropolis acceptance step */
         if (random.rand() < exp(-(newAction - oldAction))) {
