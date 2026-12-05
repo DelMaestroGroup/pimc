@@ -3233,7 +3233,7 @@ inline __attribute__((always_inline)) double HardRodPotential::dVdlambda(const d
     double d2 = deltaSeparation(r2,a);
 
     double t1 = d1*d2;
-    double t2 = t1/(2.0*constants()->lambda()*constants()->lambda()*constants()->tau());
+    double t2 = t1/(2.0*constants()->lambda()*constants()->tau());
 
     return ((0.5*t1/(exp(t2)-1.0))/(constants()->lambda()*constants()->lambda()*constants()->tau()));
 }
