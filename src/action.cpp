@@ -432,6 +432,61 @@ void ActionBase::barePotentialAction (const std::vector<beadLocator> &beads,
         values[i] = barePotentialAction(beads[i]);
 }
 
+/*************************************************************************//**
+ *  Return the bare external and interaction potential energies on one slice.
+ *  The interaction term uses the single-separation potential at the bead
+ *  positions. For delta1D this term is zero. The energy estimator measures
+ *  the contact interaction through the pair-action derivatives.
+******************************************************************************/
+std::array<double,2> ActionBase::potential(int slice) {
+
+    double totVint = 0.0;
+    double totVext = 0.0;
+    std::vector<dVec> externalPositions;
+    std::vector<double> externalFactors;
+    std::vector<double> externalValues;
+
+    beadLocator bead1;
+    bead1[0] = bead2[0] = slice;
+
+    int numParticles = path.numBeadsAtSlice(slice);
+    externalPositions.reserve(numParticles);
+    externalFactors.reserve(numParticles);
+
+    /* Local actions fill the equal-time separation histogram here.
+     * Pair-product actions fill it in pairActionTauTerms(). */
+    if (local)
+        sepHist.fill(0);
+
+    /* Sum the external and interaction energies on this slice. */
+    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
+
+            /* Get the state of bead 1 */
+            beadState state1 = path.worm.getState(bead1);
+
+            /* Defer the external potential so all positions on the slice can be batched. */
+            externalPositions.push_back(path(bead1));
+            externalFactors.push_back(path.worm.factor(state1));
+
+            /* The loop over all other particles, to find the total interaction
+             * potential */
+            for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; bead2[1]++) {
+                sep = path.getSeparation(bead2,bead1);
+                if (local)
+                    updateSepHist(sep);
+                totVint += path.worm.factor(state1,bead2) * interactionPtr->V(sep);
+            } // bead2
+
+    } // bead1
+
+    evaluateExternalPotential(externalPtr, externalPositions, externalValues);
+    for (std::size_t i = 0; i < externalValues.size(); ++i)
+        totVext += externalFactors[i] * externalValues[i];
+
+    /* Separate the external and interaction parts */
+    return {totVext,totVint};
+}
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // LOCAL ACTION BASE CLASS ---------------------------------------------------
@@ -466,7 +521,7 @@ LocalAction::~LocalAction() {
  *  slices.  We must be very careful with the factor of 1/2 or the
  *  fact that the sum is over i<j for particles to avoid double counting.
  *
- *  !!NB!! It is important to use V and gradVSquared here, as this is used for 
+ *  !!NB!! It is important to use potential and gradVSquared here, as this is used for
  *  debugging  purposes with check move and must match up with the single bead
  *  calculation.
 ******************************************************************************/
@@ -477,7 +532,7 @@ double LocalAction::potentialAction () {
     /* Combine the potential and a possible correction */
     for (int slice = 0; slice < path.numTimeSlices; slice++) {
         eo = (slice % 2);
-        totU += VFactor[eo]*tau()*sum(V(slice));
+        totU += VFactor[eo]*tau()*sum(potential(slice));
         
         /* We only add the correction if it is finite */
          if ( gradVFactor[eo] > EPS ) 
@@ -771,7 +826,7 @@ double LocalAction::derivPotentialActionTau (int slice) {
     eo = (slice % 2);
 
     /* We first compute the base potential action piece */
-    dU = VFactor[eo]*sum(V(slice));
+    dU = VFactor[eo]*sum(potential(slice));
  
     /* As long as there is a finite correction, we include it */
     if ( gradVFactor[eo] > EPS )
@@ -907,60 +962,6 @@ double LocalAction::V(const beadLocator &bead1) {
     } // if bead1On
     else
         return 0.0;
-}
-
-/*************************************************************************//**
- *  Returns the external and interaction potential energy, for all particles on
- *  a single time slice.  
- *
- *  This is really only used for either debugging or during the calculation 
- *  of the potential energy. As such, we update the separation histogram here.
-******************************************************************************/
-std::array<double,2> LocalAction::V(const int slice) {
-
-    double totVint = 0.0;
-    double totVext = 0.0;
-    std::vector<dVec> externalPositions;
-    std::vector<double> externalFactors;
-    std::vector<double> externalValues;
-
-    beadLocator bead1;
-    bead1[0] = bead2[0] = slice;
-
-    int numParticles = path.numBeadsAtSlice(slice);
-    externalPositions.reserve(numParticles);
-    externalFactors.reserve(numParticles);
-
-    /* Initialize the separation histogram */
-    sepHist.fill(0);
-
-    /* Calculate the total potential, including external and interaction
-     * effects*/
-    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-
-            /* Get the state of bead 1 */
-            beadState state1 = path.worm.getState(bead1);
-
-            /* Defer the external potential so all positions on the slice can be batched. */
-            externalPositions.push_back(path(bead1));
-            externalFactors.push_back(path.worm.factor(state1));
-
-            /* The loop over all other particles, to find the total interaction
-             * potential */
-            for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; bead2[1]++) {
-                sep = path.getSeparation(bead2,bead1);
-                updateSepHist(sep);
-                totVint += path.worm.factor(state1,bead2) * interactionPtr->V(sep);
-            } // bead2
-
-    } // bead1
-
-    evaluateExternalPotential(externalPtr, externalPositions, externalValues);
-    for (std::size_t i = 0; i < externalValues.size(); ++i)
-        totVext += externalFactors[i] * externalValues[i];
-
-    /* Separate the external and interaction parts */ 
-    return {totVext,totVint};
 }
 
 /*************************************************************************//**
@@ -1894,129 +1895,123 @@ double NonLocalAction::potentialAction (const beadLocator &bead1) {
 }
 
 /**************************************************************************//**
- *  Return the potential action for all time slices and all particles.
+ *  Return true if the bead and its successor are both active.
+ *  A worm head and the starting bead of a cut PIGS link have no successor.
+******************************************************************************/
+bool NonLocalAction::hasOutgoingLink(const beadLocator &bead) const {
+    const beadLocator &nextBead = path.next(bead);
+    return path.worm.beadOn(bead) && nextBead[0] != XXX && path.worm.beadOn(nextBead);
+}
+
+/**************************************************************************//**
+ *  Sum the pair action or its derivative over distinct pairs of outgoing links.
+ *  Follow each link to obtain the second separation through particle exchanges.
  *
- *  Computes the total potential energy by summing over all particles and time
- *  slices.  
+ *  When measuring the histogram, count every pair of beads on the starting
+ *  slice, including pairs for which an outgoing link is missing.
+******************************************************************************/
+template <typename PairTerm>
+double NonLocalAction::sumPairLinks(int slice, PairTerm pairTerm, bool measureSeparations) {
+
+    const int numPtcls = path.numBeadsAtSlice(slice);
+    double totU = 0.0;
+    if (measureSeparations)
+        sepHist.fill(0);
+
+    for (int ptcl1 = 0; ptcl1 < numPtcls; ++ptcl1) {
+        const beadLocator bead1 = {slice,ptcl1};
+        const bool hasLink1 = hasOutgoingLink(bead1);
+        if (!hasLink1 && !measureSeparations)
+            continue;
+
+        for (int ptcl2 = ptcl1+1; ptcl2 < numPtcls; ++ptcl2) {
+            const beadLocator bead2 = {slice,ptcl2};
+            const dVec sep = path.getSeparation(bead1,bead2);
+
+            /* Record the separation even when one of the two links is missing. */
+            if (measureSeparations)
+                updateSepHist(sep);
+
+            if (hasLink1 && hasOutgoingLink(bead2)) {
+                const dVec sep2 = path.getSeparation(path.next(bead1),path.next(bead2));
+                totU += pairTerm(sep,sep2);
+            }
+        }
+    }
+    return totU;
+}
+
+/**************************************************************************//**
+ *  Sum the external potential energy over links starting at this slice.
+ *  Each link contributes the mean of the potentials at its two endpoints.
+ *  This is the tau derivative of the external action, in kelvin.
+******************************************************************************/
+double NonLocalAction::externalLinkEnergy(int slice) const {
+
+    const int numBeads = path.numBeadsAtSlice(slice);
+    std::vector<dVec> externalPositions;
+    externalPositions.reserve(2*numBeads);
+
+    /* Follow each outgoing link so that we use the correct endpoints
+     * even when particles exchange between adjacent slices. */
+    for (int ptcl = 0; ptcl < numBeads; ++ptcl) {
+        const beadLocator bead = {slice,ptcl};
+        if (!hasOutgoingLink(bead))
+            continue;
+
+        externalPositions.push_back(path(bead));
+        externalPositions.push_back(path(path.next(bead)));
+    }
+
+    /* Evaluate the external potential for all endpoints in one batch. */
+    std::vector<double> externalValues;
+    evaluateExternalPotential(externalPtr,externalPositions,externalValues);
+
+    /* Each link contributes half the potential at each of its endpoints. */
+    double totVext = 0.0;
+    for (double value : externalValues)
+        totVext += value;
+
+    return 0.5*totVext;
+}
+
+/**************************************************************************//**
+ *  Return the external and pair actions on links starting at slice.
 ******************************************************************************/
 std::array<double,2> NonLocalAction::U(int slice) {
 
-    double totUint = 0.0;
-    double totUext = 0.0;
-
-    beadLocator bead1;
-    bead1[0] = bead2[0] = slice;
-
-    beadLocator nextBead1,nextBead2;
-
-    int numParticles = path.numBeadsAtSlice(slice);
-
-    /* Initialize the separation histogram */
-    //sepHist.fill(0);
-
-    /* Calculate the total potential, including external and interaction
-     * effects*/
-    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-
-        /* Get the advanced neightbor of bead1 */
-        nextBead1 = path.next(bead1);
-
-        for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; bead2[1]++) {
-            sep = path.getSeparation(bead1,bead2);
-
-            /* Get the advanced neighbor of the second bead */
-            nextBead2 = path.next(bead2);
-
-            sep2 = path.getSeparation(nextBead1,nextBead2);
-            totUint += interactionPtr->V(sep,sep2);
-        } // bead2
-
-    } // bead1
-    return {totUext,totUint};
+    const double totUint = sumPairLinks(slice,[this](const dVec &sep, const dVec &sep2) {
+        return interactionPtr->V(sep,sep2);
+    });
+    return {tau()*externalLinkEnergy(slice),totUint};
 }
 
 /**************************************************************************//**
- *  The derivative of the potential action wrt tau on all links starting on
- *  slice.
- *
- *  It is essential to have these slice overloaded values as we need to be
- *  careful of the factor of 1/2 or i<j in the full potential action.
- *
- *  @param slice the imaginary timeslice of the first link
+ *  Return the external and pair contributions to dU/dtau, in kelvin,
+ *  on links starting at slice.  The static external potential enters as
+ *  the average of its values at the two ends of each link.
+******************************************************************************/
+std::array<double,2> NonLocalAction::pairActionTauTerms(int slice) {
+
+    const double dUint = sumPairLinks(slice,[this](const dVec &sep, const dVec &sep2) {
+        return interactionPtr->dVdtau(sep,sep2);
+    }, true);
+    return {externalLinkEnergy(slice),dUint};
+}
+
+/**************************************************************************//**
+ *  Return the tau derivative of the potential action on links starting at slice.
 ******************************************************************************/
 double NonLocalAction::derivPotentialActionTau (int slice) {
-
-    double totU = 0.0;
-
-    beadLocator bead1;
-    bead1[0] = bead2[0] = slice;
-
-    beadLocator nextBead1,nextBead2;
-
-    int numParticles = path.numBeadsAtSlice(slice);
-
-    /* Initialize the separation histogram */
-    sepHist.fill(0);
-
-    /* Calculate the total potential, including external and interaction
-     * effects*/
-    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-
-        /* Get the advanced neightbor of bead1 */
-        nextBead1 = path.next(bead1);
-
-        for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; bead2[1]++) {
-            sep = path.getSeparation(bead1,bead2);
-            updateSepHist(sep);
-
-            /* Get the advanced neighbor of the second bead */
-            nextBead2 = path.next(bead2);
-
-            sep2 = path.getSeparation(nextBead1,nextBead2);
-            totU += interactionPtr->dVdtau(sep,sep2);
-        } // bead2
-
-    } // bead1
-    return ( totU );
+    return sum(pairActionTauTerms(slice));
 }
 
 /**************************************************************************//**
- *  The derivative of the potential action wrt lambda on all links starting on
- *  slice.
- *
- *  It is essential to have these slice overloaded values as we need to be
- *  careful of the factor of 1/2 or i<j in the full potential action.
- *
- *  @param slice the imaginary timeslice of the first link
+ *  Return the lambda derivative at fixed physical potentials.  Only the
+ *  pair action depends explicitly on lambda.
 ******************************************************************************/
 double NonLocalAction::derivPotentialActionLambda (int slice) {
-
-    double totU = 0.0;
-
-    beadLocator bead1;
-    bead1[0] = bead2[0] = slice;
-
-    beadLocator nextBead1,nextBead2;
-
-    int numParticles = path.numBeadsAtSlice(slice);
-
-    /* Calculate the total potential, including external and interaction
-     * effects*/
-    for (bead1[1] = 0; bead1[1] < numParticles; bead1[1]++) {
-
-        /* Get the advanced neightbor of bead1 */
-        nextBead1 = path.next(bead1);
-
-        for (bead2[1] = bead1[1]+1; bead2[1] < numParticles; bead2[1]++) {
-            sep = path.getSeparation(bead1,bead2);
-
-            /* Get the advanced neighbor of the second bead */
-            nextBead2 = path.next(bead2);
-
-            sep2 = path.getSeparation(nextBead1,nextBead2);
-            totU += interactionPtr->dVdlambda(sep,sep2);
-        } // bead2
-
-    } // bead1
-    return ( totU );
+    return sumPairLinks(slice,[this](const dVec &sep, const dVec &sep2) {
+        return interactionPtr->dVdlambda(sep,sep2);
+    });
 }

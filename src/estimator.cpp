@@ -934,50 +934,6 @@ EnergyEstimator::~EnergyEstimator() {
 }
 
 /*************************************************************************//**
- *  Compute the external potential energy on the links starting at a time slice.
- *
- * The external action on each link is tau times the average of the potentials
- * at its two endpoints. Its tau derivative gives the same endpoint average.
- *
- * @param slice Imaginary-time slice at which the links start.
- * @return Sum of the endpoint-averaged external potentials, in kelvin,
- *         over all particles with an outgoing link.
-******************************************************************************/
-double EnergyEstimator::externalLinkEnergy(int slice) const {
-
-    const int numBeads = path.numBeadsAtSlice(slice);
-    std::vector<dVec> externalPositions;
-    externalPositions.reserve(2*numBeads);
-
-    /* Follow each outgoing link so that we use the correct endpoints
-     * even when particles exchange between adjacent slices. */
-    for (int ptcl = 0; ptcl < numBeads; ++ptcl) {
-        const beadLocator nextBead = path.next(slice, ptcl);
-        if (nextBead[0] == XXX)
-            continue;
-
-        externalPositions.push_back(path(slice, ptcl));
-        externalPositions.push_back(path(nextBead));
-    }
-
-    if (externalPositions.empty())
-        return 0.0;
-
-    /* Evaluate the external potential in one batch.  V writes one value
-     * into externalValues for each position in externalPositions. */
-    std::vector<double> externalValues(externalPositions.size());
-    actionPtr->externalPtr->V(externalPositions.data(), externalValues.data(),
-            static_cast<int>(externalPositions.size()));
-
-    /* Each link contributes half the potential at each of its endpoints. */
-    double totVext = 0.0;
-    for (double value : externalValues)
-        totVext += value;
-
-    return 0.5*totVext;
-}
-
-/*************************************************************************//**
  *  Accumulate the total, kinetic and potential energies.
  *
  * We obtain the total energy from the tau derivative of the action. The
@@ -1016,7 +972,6 @@ void EnergyEstimator::accumulate() {
 
     freeKinetic = classicalKinetic + freeKinetic*kinNorm;
 
-    double dUdtau = 0.0;
     double totVext = 0.0;
     double totVint;
     double totK;
@@ -1024,30 +979,33 @@ void EnergyEstimator::accumulate() {
 
     if (!actionPtr->local) {
 
+        double dUintdtau = 0.0;
         double dUdlam = 0.0;
 
-        /* NonLocalAction returns the derivatives of the pair interaction.
-         * We include the external field separately on the same links. */
+        /* Count the external field once per outgoing link and the pair
+         * derivative once per distinct pair of outgoing links. */
         for (int slice = startSlice; slice < endSlice; ++slice) {
-            dUdtau += actionPtr->derivPotentialActionTau(slice);
+            const auto [dUext,dUint] = actionPtr->pairActionTauTerms(slice);
+            totVext += dUext;
+            dUintdtau += dUint;
             dUdlam += actionPtr->derivPotentialActionLambda(slice);
-            totVext += externalLinkEnergy(slice);
         }
 
-        dUdtau /= numTimeSlices;
+        dUintdtau /= numTimeSlices;
         totVext /= numTimeSlices;
 
         /* At fixed pair potential, (lambda/tau)*dU/dlambda is the interaction
-         * correction to K. Subtract it from dU/dtau to obtain V_int. */
+         * correction to K. Subtract it from the pair derivative, then add the tail. */
         const double massTerm = constants()->lambda()*dUdlam
             / (constants()->tau()*numTimeSlices);
 
         totK = freeKinetic + massTerm;
-        totVint = dUdtau - massTerm + tailV;
-        totE = freeKinetic + dUdtau + totVext + tailV;
+        totVint = dUintdtau - massTerm + tailV;
+        totE = freeKinetic + dUintdtau + totVext + tailV;
     } else {
 
         std::array<double,2> totVop{};
+        double dUdtau = 0.0;
 
         /* In PIGS the two ends of the central measurement window each carry
          * half weight. In finite-temperature PIMC every slice has unit weight. */
@@ -5793,7 +5751,7 @@ PotentialEnergyEstimator::~PotentialEnergyEstimator() {
 }
 
 /*************************************************************************//**
- * Accumulate the potential energy
+* Accumulate the bare potential energy on even time slices.
 ******************************************************************************/
 void PotentialEnergyEstimator::accumulate() {
 
@@ -5802,7 +5760,7 @@ void PotentialEnergyEstimator::accumulate() {
                     /path.boxPtr->volume)*actionPtr->interactionPtr->tailV;
     
     /* We use a simple operator estimator for V. */
-    for (int slice = 0; slice <= path.numTimeSlices; slice+=2)
+    for (int slice = 0; slice < path.numTimeSlices; slice+=2)
         estimator(slice/2) += sum(actionPtr->potential(slice)) + tailV;
 }
 

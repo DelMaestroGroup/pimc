@@ -62,6 +62,9 @@ class ActionBase {
         virtual double derivPotentialActionLambda (int) { return 0.0; }
         virtual double secondderivPotentialActionTau (int) { return 0.0; }
 
+        /* External and interaction contributions to dU/dtau for a pair-product action */
+        virtual std::array<double,2> pairActionTauTerms (int) { return {}; }
+
         /* Various derivatives of the potential action with a cutoff */
         virtual double derivPotentialActionTau (int,double) { return 0.0; }
         virtual double derivPotentialActionLambda (int,double) { return 0.0; }
@@ -84,8 +87,9 @@ class ActionBase {
         /* return virial kinetic energy estimator term */
         virtual double virKinCorr(int) { return 0.0; }
 
-        /* The bare local potential at a single time slice */
-        virtual std::array<double,2> potential(int) { return {0.0, 0.0}; }
+        /* Bare external and interaction energies on one slice, in that order */
+        virtual std::array<double,2> potential(int);
+        /* Total bare potential energy within the radial cutoff */
         virtual double potential(int,double) { return 0.0; }
 
         /** The public method that sets the tau scaling factor. */
@@ -190,8 +194,9 @@ class LocalAction : public ActionBase {
         /* Returns virial kinetic energy correction term. */
         virtual double virKinCorr(int slice) { return virialKinCorrection(slice); }
 
-        /* The bare local potential at a single time slice */
-        virtual std::array<double,2> potential(int slice) { return V(slice); }
+        /* Keep the full-slice potential visible alongside the cutoff overload */
+        using ActionBase::potential;
+        /* Total bare potential energy within maxR of the cylinder axis */
         virtual double potential(int slice, double maxR) { return V(slice,maxR); }
 
     protected:
@@ -204,10 +209,6 @@ class LocalAction : public ActionBase {
          * time slice. */
         double V(const beadLocator&);   
         double V(const int, const double);
-
-        /* For the potential at a given time slice we separate the interaction
-         * and potential parts */
-	std::array <double,2> V(const int);
 
         /* The gradient of the potential squared for a single bead and all beads
          * at a single time slice. */
@@ -270,17 +271,28 @@ class NonLocalAction : public ActionBase {
         double potentialAction ();
         double potentialAction (const beadLocator &);
 
-        /* Derivatives of the potential action */
+        /* Full tau derivative of the potential action on links starting at this slice */
         double derivPotentialActionTau (int);
+        /* Separate the external and interaction contributions to dU/dtau */
+        std::array<double,2> pairActionTauTerms (int);
+        /* Lambda derivative of the pair action at fixed interaction potential */
         double derivPotentialActionLambda (int);
-    
-        /* The bare local external and interaction potential at a single time slice */
-        virtual std::array<double,2> potential(int slice) { return U(slice); }
 
     protected:
+        /* External and interaction actions on links starting at this slice */
 	std::array<double,2> U(int);
     
     private:
+        /* Check whether the bead has an outgoing link with two active endpoints */
+        bool hasOutgoingLink(const beadLocator &bead) const;
+
+        /* Sum over pairs of outgoing links and optionally record equal-time separations */
+        template <typename PairTerm>
+        double sumPairLinks(int slice, PairTerm pairTerm, bool measureSeparations = false);
+
+        /* Sum the endpoint-averaged external potential over outgoing links */
+        double externalLinkEnergy(int slice) const;
+
         std::vector<bool> NNbead; //Records which beads where already visited for NN operation
 };
 #endif

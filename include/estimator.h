@@ -187,10 +187,7 @@ class EnergyEstimator: public EstimatorBase {
         std::string getName() const {return name;}
     
     private:
-        void accumulate();      // Accumulate values
-
-        /* External energy on links starting at this slice */
-        double externalLinkEnergy(int slice) const;
+        void accumulate();      // Accumulate kinetic, potential and total energies
 
         uint32 numPPAccumulated; ///< The number of per particle (PP) accumulated values
 
@@ -1398,7 +1395,7 @@ class PotentialEnergyEstimator: public EstimatorBase {
         std::string getName() const {return name;}
 
     private:
-        void accumulate();      // Accumulate values
+        void accumulate();      // Measure the bare potential on even time slices
 
 };
 
