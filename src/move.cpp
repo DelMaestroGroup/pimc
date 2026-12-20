@@ -2718,8 +2718,8 @@ bool AdvanceTailMove::attemptMove() {
             deltaAction = 0.0;
             double factor = 0.5;
 
-            beadLocator beadIndex;
-            beadIndex = path.worm.tail;
+            /* Match RecedeTailMove by testing the retained bead first. */
+            beadLocator beadIndex = tailBead;
             do {
                 deltaAction = -(actionPtr->barePotentialAction(beadIndex) - factor*actionShift);
 
@@ -2731,11 +2731,11 @@ bool AdvanceTailMove::attemptMove() {
                 }
 
                 factor = 1.0; 
-                beadIndex = path.next(beadIndex);
-            } while (!all(beadIndex, tailBead));
+                beadIndex = path.prev(beadIndex);
+            } while (!all(beadIndex, path.worm.tail));
 
-            /* Add the part from the tail */
-            deltaAction = -(actionPtr->barePotentialAction(beadIndex) - 0.5*actionShift);
+            /* Pair the segment correction with the tail of the longer worm. */
+            deltaAction = -(actionPtr->barePotentialAction(path.worm.tail) - 0.5*actionShift);
             deltaAction -= actionPtr->potentialActionCorrection(path.worm.tail,tailBead);
 
             /* Perform final metropolis test */
@@ -2888,8 +2888,8 @@ bool RecedeHeadMove::attemptMove() {
             deltaAction = 0.0;
             double factor = 0.5;
 
-            beadLocator beadIndex;
-            beadIndex = path.worm.head;
+            /* Match AdvanceHeadMove by testing the retained bead first. */
+            beadLocator beadIndex = headBead;
             do {
                 deltaAction = -(actionPtr->barePotentialAction(beadIndex) - factor*actionShift);
                 if ( random.rand() >= exp(-deltaAction) ) {
@@ -2898,10 +2898,11 @@ bool RecedeHeadMove::attemptMove() {
                 }
 
                 factor = 1.0; 
-                beadIndex = path.prev(beadIndex);
-            } while (!all(beadIndex, headBead));
+                beadIndex = path.next(beadIndex);
+            } while (!all(beadIndex, path.worm.head));
 
-            deltaAction = -(actionPtr->barePotentialAction(headBead) - 0.5*actionShift);
+            /* Pair the segment correction with the head of the longer worm. */
+            deltaAction = -(actionPtr->barePotentialAction(path.worm.head) - 0.5*actionShift);
             deltaAction -= actionPtr->potentialActionCorrection(path.worm.special1,path.worm.head);
 
             /* Perform final metropolis test */
