@@ -8,6 +8,7 @@
 
 #include "common.h"
 #include <complex>
+
 #ifndef ESTIMATOR_H 
 #define ESTIMATOR_H
 
@@ -73,7 +74,7 @@ class EstimatorBase {
         virtual std::string getName() const { return "base"; }
 
         /** Prepare the estimator for i/o */
-        void prepare();
+        virtual void prepare();
 
         /** Add a carriage return to estimator files */
         void addEndLine() {endLine = true;}; 
@@ -168,8 +169,9 @@ class TimeEstimator : public EstimatorBase {
 /** 
  * Computes the total energy via the thermodynamic estimator.
  *
- * Measures the total potential and kinetic energy, as well as the
- * per-particle values using the thermodynamic estimator.
+ * For local actions we measure the potential operator on physical time slices.
+ * For the pair-product action we use the tau and lambda derivatives of the
+ * pair action to measure the interaction energy.
  *
  * @see S. Jang, S. Jang and G.A. Voth, J. Chem. Phys. 115, 7832 (2001).
  * @see W. Janke and T. Sauer, J. Chem. Phys. 107, 15 (1997).
@@ -185,8 +187,8 @@ class EnergyEstimator: public EstimatorBase {
         std::string getName() const {return name;}
     
     private:
-        void accumulate();      // Accumulate values
-                                
+        void accumulate();      // Accumulate kinetic, potential and total energies
+
         uint32 numPPAccumulated; ///< The number of per particle (PP) accumulated values
 
 };
@@ -219,6 +221,7 @@ class VirialEnergyEstimator: public EstimatorBase {
         VirialEnergyEstimator (const Path &, ActionBase *, const MTRand &, double,
                 int _frequency=1, std::string _label="virial");
         ~VirialEnergyEstimator();
+        void prepare() override;
 
         static const std::string name;
         std::string getName() const {return name;}
@@ -1392,7 +1395,7 @@ class PotentialEnergyEstimator: public EstimatorBase {
         std::string getName() const {return name;}
 
     private:
-        void accumulate();      // Accumulate values
+        void accumulate();      // Measure the bare potential on even time slices
 
 };
 

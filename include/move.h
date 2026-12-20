@@ -114,6 +114,8 @@ class MoveBase {
         dVec neighborPos;               ///< Staging neighbor position
         dVec newRanPos;                 ///< Staing random position
 
+        bool useBeadByBeadTests() const;
+
         /** Keep the move */
         virtual void keepMove();        
         /** undo the move */

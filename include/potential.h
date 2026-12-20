@@ -106,7 +106,8 @@ class PotentialBase {
         /** A debug method that output's the potential based on user-supplied testPositions.  */
         void output();
 
-        double tailV;       ///< Tail correction factor.
+        double tailV;       ///< Energy tail coefficient, multiplied by N*N/V.
+        double tailP;       ///< Pressure tail coefficient, multiplied by (N/V)^2.
 
         /** Array to hold data elements*/
         virtual DynamicArray<double,1> getExcLen();
@@ -607,7 +608,7 @@ class SutherlandPotential : public PotentialBase  {
  */
 class DipolePotential : public PotentialBase  {
     public:
-        DipolePotential ();
+        explicit DipolePotential (const Container *box = nullptr);
         ~DipolePotential ();
 
         /**
@@ -632,13 +633,13 @@ class DipolePotential : public PotentialBase  {
         }
 
         /**
-         * Return the Laplacian of the dipolar potential.
+         * Return the radial second derivative of the dipolar potential.
          */
         inline __attribute__((always_inline)) double grad2V(const dVec &r) {
             double x = sqrt(dot(r,r));
             if (x < EPS)
                 return 0.0;
-            return 6.0/(x*x*x*x*x);
+            return 12.0/(x*x*x*x*x);
         }
 };
 

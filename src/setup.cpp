@@ -97,10 +97,7 @@ void Parameters::print() {
         if (!par.second.empty()) {
             std::string key = par.first;
             std::cout << key << ":\t";
-            if (type.at(key) == typeid(bool))
-                std::cout << params.count(key);
-            else
-                extract[par.first](par.second);
+            extract[par.first](par.second);
             std::cout << std::endl;
         }
     }
@@ -131,8 +128,8 @@ void Parameters::setupCommandLine(boost::ptr_map<std::string,po::options_descrip
 
         /* insert the option for each possible data type */
         if (type.at(key) == typeid(bool))
-            option.add_options()(label.c_str(),helpMessage[key].c_str());
-            /* option.add_options()(label.c_str(),po::bool_switch()->default_value(false),helpMessage[key].c_str()); */
+            option.add_options()(label.c_str(),po::value<bool>()->zero_tokens()->implicit_value(true),
+                    helpMessage[key].c_str());
         else if (type.at(key) == typeid(double))
             option.add_options()(label.c_str(),initValue<double>(key),helpMessage[key].c_str());
         else if (type.at(key) == typeid(int))
@@ -437,8 +434,12 @@ void Setup::initParameters() {
     params.add<double>("com_delta,D", "center of mass update radius[angstroms]",oClass);
     params.add<double>("displace_delta,d", "displace update radius [angstroms]",oClass);
     params.add<int>("update_length,M", "non-local update length, (Mbar), -1 sets maximal value",oClass);
+    params.add<double>("move_common_prob", "total probability assigned to diagonal and center of mass moves",oClass,0.20);
+    params.add<double>("move_com_share", "center of mass share of the common move probability",oClass,0.05);
+    params.add<double>("move_close_share", "close/remove share of the off-diagonal worm move probability",oClass,0.375);
+    params.add<double>("move_advance_share", "advance/recede share after allocating close/remove moves",oClass,0.60);
     params.add<std::string>("action", str(format("action type:\n%s") % actionNames).c_str(),oClass,"gsf");
-    params.add<bool>("full_updates", "perform full staging updates",oClass);
+    params.add<bool>("full_updates", "use full-segment worm tests and finite-temperature staging",oClass,false);
     params.add<bool>("var_updates", "perform variable length diagonal updates",oClass);
     params.add<bool>("staging", "perform staging instead of bisection for the diagonal update",oClass);
     params.add<int>("max_winding", "the maximum winding number to sample",oClass,1);
@@ -449,7 +450,9 @@ void Setup::initParameters() {
     params.add<int>("number_bins_stored,S", "number of estimator bins stored",oClass,1);
     params.add<uint32>("bin_size", "number of updates per bin",oClass,uint32{100});
     params.add<double>("estimator_radius,w", "maximum radius for cylinder estimators",oClass,2.0); 
-    params.add<int>("virial_window,V", "centroid virial energy estimator window",oClass,5);
+    params.add<int>("virial_window,V",
+            "centroid virial window in slices (default: min(5, slice count), 0 uses all slices)",
+            oClass);
     params.add<int>("number_broken", "number of broken world-lines",oClass,0);
     params.add<double>("spatial_subregion", "define a spatial subregion",oClass);
     params.add<std::string>("wavevector","input for wavevectors (set --wavevector_type=help for more info)",oClass);
@@ -1015,6 +1018,11 @@ void Setup::set_cell() {
     /* Add the volume to the parameter map */
     params.set<double>("volume",boxPtr->volume);
     params.set<dVec>("side",boxPtr->side);
+
+    /* Use the last box side for pair-product actions or an omitted cutoff. */
+    if (params["action"].as<std::string>() == "pair_product" ||
+            !params("potential_cutoff"))
+        params.set<double>("potential_cutoff",boxPtr->side[NDIM-1]);
 }
 
 /**************************************************************************//**
@@ -1119,6 +1127,37 @@ bool Setup::worldlines() {
         params.set<double>("temperature",1.0/params["imaginary_time_length"].as<double>());
     }
 
+    /* Resolve the centroid window using the final number of time slices. */
+    int window = std::min(5, numTimeSlices);
+    if (params("virial_window")) {
+        window = params["virial_window"].as<int>();
+        if (window == 0)
+            window = numTimeSlices;
+    }
+
+    const auto& estimators = params["estimator"].as<std::vector<std::string>>();
+    const bool measureVirial = std::find(estimators.begin(), estimators.end(),
+            VirialEnergyEstimator::name) != estimators.end();
+    if (measureVirial && (window < 1 || window > numTimeSlices)) {
+        std::cerr << "Invalid --virial_window " << window << " for " << numTimeSlices << " time slices.";
+        std::cerr << std::endl << std::endl;
+        std::cerr << "Action: Use 0 for all slices or 1 through " << numTimeSlices << "." << std::endl;
+        return true;
+    }
+    params.set<int>("virial_window", window);
+
+    /* The interacting virial estimator sums over all minimum-image pairs. */
+    const auto& interaction = params["interaction"].as<std::string>();
+    const double rc = params["potential_cutoff"].as<double>();
+    if (measureVirial && interaction != "free" && rc < boxPtr->maxSep) {
+        std::cerr << format("The virial estimator with interaction '%s' requires "
+                            "a cutoff of at least %.17g Å (effective cutoff %.17g Å).\n")
+                     % interaction % boxPtr->maxSep % rc;
+        std::cerr << "Action: Use a cutoff that covers the full cell or omit the virial estimator."
+                  << std::endl;
+        return true;
+    }
+
     /* If we haven't fixed Mbar, do so now. We use the value defined in
      * PRE 74, 036701 (2006). We make sure it is always >= 8 */
     int Mbar = 0;
@@ -1168,13 +1207,6 @@ bool Setup::worldlines() {
  * Fix all simulation constants.
 ******************************************************************************/
 void Setup::setConstants() {
-
-    /* At present, we need to make sure that if a pair_product action has been
-     * selected, that we turn off the cuttoff by making it the size of the box */
-    if (params["action"].as<std::string>() == "pair_product" || 
-            !params("potential_cutoff") )
-        params.set<double>("potential_cutoff",params["side"].as<dVec>()[NDIM-1]);
-
 
     /* If the user has supplied an XYZ file via --xyz, the atom count from
      * the file overrides the value of --number_particles. We do this here,
@@ -1269,7 +1301,7 @@ ActionBase * Setup::action(const Path &path, LookupTable &lookup,
     /* Non Local Actions */
     if (constants()->actionType() == "pair_product") {
         actionPtr = new NonLocalAction(path,lookup,externalPotentialPtr,
-                interactionPotentialPtr,waveFunctionPtr,false,constants()->actionType());   
+                interactionPotentialPtr,waveFunctionPtr);
     }
     /* Local Actions */
     else {
@@ -1298,12 +1330,9 @@ ActionBase * Setup::action(const Path &path, LookupTable &lookup,
             period = 2;
         }
 
-        /* Do we want to use full staging moves? */
-        bool local = !params("full_updates");
-
         actionPtr = new LocalAction(path,lookup,externalPotentialPtr,
-                interactionPotentialPtr,waveFunctionPtr,VFactor,gradVFactor,local,
-                constants()->actionType(),constants()->endFactor(),period);
+                interactionPotentialPtr,waveFunctionPtr,VFactor,gradVFactor,
+                constants()->endFactor(),period);
     }
 
     return actionPtr;
@@ -1351,8 +1380,7 @@ boost::ptr_vector<MoveBase>* Setup::moves(Path &path, ActionBase *actionPtr,
     else {
 
         /* We potentially replace bisection with staging */
-        if ( params("full_updates") || params("staging") ||
-                (params["action"].as<std::string>() == "pair_product") ||
+        if ( constants()->fullUpdates() || params("staging") || !actionPtr->local ||
                 (params["max_winding"].as<int>() > 1)  ) 
            {
 
@@ -1824,14 +1852,8 @@ void Setup::outputOptions(int argc, char *argv[], const uint32 _seed,
     communicate()->file("log")->stream() << 
         format("%-24s\t:\t%d\n") % "Number Bins Stored" % params["number_bins_stored"].as<int>();
     communicate()->file("log")->stream() << format("%-24s\t:\t%d\n") % "Random Number Seed" % _seed;
-    if (params["virial_window"].as<int>() == 0){
-        communicate()->file("log")->stream() << 
-            format("%-24s\t:\t%d\n") % "Virial Window" % constants()->numTimeSlices();
-    }
-    else{
-        communicate()->file("log")->stream() << 
-            format("%-24s\t:\t%d\n") % "Virial Window" % params["virial_window"].as<int>();
-    }
+    communicate()->file("log")->stream() <<
+        format("%-24s\t:\t%d\n") % "Virial Window" % constants()->virialWindow();
 
     if (!params["label"].as<std::string>().empty())
         communicate()->file("log")->stream() << format("%-24s\t:\t%s\n") % "PIMCID Label" 

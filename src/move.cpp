@@ -142,6 +142,13 @@ MoveBase::MoveBase (Path &_path, ActionBase *_actionPtr, MTRand &_random,
 MoveBase::~MoveBase() {
 }
 
+/*************************************************************************//**
+ *  Use bead-by-bead worm tests for local actions unless full updates were requested.
+******************************************************************************/
+bool MoveBase::useBeadByBeadTests() const {
+    return actionPtr->local && !constants()->fullUpdates();
+}
+
 ///@cond DEBUG
 /*************************************************************************//**
  *  Print the current worm configuration after a move if DEBUG_WORM is
@@ -751,8 +758,11 @@ bool EndStagingMove::attemptMove() {
     numAttempted++;
     totAttempted++;
     
-    /* Get the current action for the path segment to be updated */
-    oldAction = actionPtr->potentialAction(leftBead,rightBead);
+    /* For a right-moving non-local update, the first changed link starts at
+     * the fixed pivot.  Keep the end bead in the sum for its trial wave function. */
+    const beadLocator firstActionBead = (!leftMoving && !actionPtr->local)
+        ? pivotIndex : leftBead;
+    oldAction = actionPtr->potentialAction(firstActionBead,rightBead);
     
     /* Perorm the staging update, generating the new path and updating bead
      * positions, while storing the old one */
@@ -788,7 +798,7 @@ bool EndStagingMove::attemptMove() {
     if (!movedIntoSubregionB){
     
         /* Get the new action for the updated path segment */
-        newAction = actionPtr->potentialAction(leftBead,rightBead);
+        newAction = actionPtr->potentialAction(firstActionBead,rightBead);
         
         /* The metropolis acceptance step */
         if (random.rand() < exp(-(newAction - oldAction))) {
@@ -1491,7 +1501,7 @@ bool BisectionMove::attemptMove() {
     }
 
     /* We cannot perform this move at present when using a pair product action */
-    if (constants()->actionType() == "pair_product") {
+    if (!actionPtr->local) {
         return false;
     }
 
@@ -1549,7 +1559,8 @@ bool BisectionMove::attemptMove() {
         /* Reset the actions for this level*/
         oldAction = newAction = 0.0;
 
-        if (actionPtr->local) {
+        /* Batch the action evaluations at this level unless full updates were requested. */
+        if (!constants()->fullUpdates()) {
             std::vector<beadLocator> includedBeads;
             std::vector<int> includedIndices;
             std::vector<beadLocator> previousLevelBeads;
@@ -1796,8 +1807,7 @@ bool OpenMove::attemptMove() {
         path.worm.special1 = headBead;
         path.worm.special2 = tailBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/gapLength;
 
@@ -1840,9 +1850,8 @@ bool OpenMove::attemptMove() {
         /* otherwise, perform a full trajctory update */
         else {
 
-            /* We now compute the potential energy of the beads that would be
-             * removed if the worm is inserted */
-            oldAction = actionPtr->potentialAction(headBead,tailBead);
+            /* Compute the action removed when we open the gap. */
+            oldAction = actionPtr->segmentedPotentialAction(headBead,tailBead);
 
             /* Now perform the metropolis acceptance test based on removing a chunk of
              * worldline. */
@@ -1983,8 +1992,7 @@ bool CloseMove::attemptMove() {
     /* The change in the number sector */
     double muShift = path.worm.gap*constants()->mu()*constants()->tau();
 
-    /* If we have a local action, perform single slice updates */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/path.worm.gap;
 
@@ -2044,7 +2052,7 @@ bool CloseMove::attemptMove() {
         path.prev(path.worm.tail) = beadIndex;
 
         /* Compute the action for the new trajectory */
-        newAction = actionPtr->potentialAction(headBead,tailBead);
+        newAction = actionPtr->segmentedPotentialAction(headBead,tailBead);
 
         /* Perform the metropolis test */
         if ( random.rand() < norm*exp(-newAction + muShift) )  {
@@ -2154,8 +2162,8 @@ bool InsertMove::attemptMove() {
     /* We rescale to take into account different attempt probabilities */
     norm *= constants()->attemptProb("remove") / constants()->attemptProb("insert");
 
-    /* Weight for ensemble */
-    norm *= actionPtr->ensembleWeight(wormLength);
+    /* Weight for ensemble, inserting wormLength+1 beads */
+    norm *= actionPtr->ensembleWeight(wormLength+1);
 
     /* If we are trying to insert a worm when it is not possible due to a 
      * canonical constraint don't perform the update */
@@ -2169,8 +2177,7 @@ bool InsertMove::attemptMove() {
     tailBead = path.addBead(slice,path.boxPtr->randPosition(random));
     path.worm.special2 = tailBead;
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/wormLength;
 
@@ -2342,23 +2349,22 @@ bool RemoveMove::attemptMove() {
     /* We rescale to take into account different attempt probabilities */
     norm *= constants()->attemptProb("insert") / constants()->attemptProb("remove");
 
-    /* Weight for ensemble */
-    norm *= actionPtr->ensembleWeight(-path.worm.length);
+    /* Weight for ensemble, removing path.worm.length+1 beads */
+    norm *= actionPtr->ensembleWeight(-path.worm.length-1);
 
     /* If we are trying to remove a worm when it is not possible due to a 
      * canonical constraint don't perform the update */
     if (norm < DBL_EPS)
         return false;
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (-log(norm) + muShift)/path.worm.length;
         deltaAction = 0.0;
 
-        /* First do the head */
+        /* We start at the tail, for detailed balance to match with insert */
         beadLocator beadIndex;
-        beadIndex = path.worm.head;
+        beadIndex = path.worm.tail;
         double factor = 0.5;
         do {
             deltaAction = -(actionPtr->barePotentialAction(beadIndex) - factor*actionShift);
@@ -2370,12 +2376,12 @@ bool RemoveMove::attemptMove() {
                 return success;
             }
 
-            factor = 1.0; 
-            beadIndex = path.prev(beadIndex);
-        } while (!all(beadIndex, path.worm.tail));
+            factor = 1.0;
+            beadIndex = path.next(beadIndex);
+        } while (!all(beadIndex, path.worm.head));
 
-        /* Add the part from the tail */
-        deltaAction = -(actionPtr->barePotentialAction(path.worm.tail) - 0.5*actionShift);
+        /* Add the part from the head */
+        deltaAction = -(actionPtr->barePotentialAction(path.worm.head) - 0.5*actionShift);
         deltaAction -= actionPtr->potentialActionCorrection(path.worm.tail,path.worm.head);
 
         /* Perform final metropolis test */
@@ -2520,8 +2526,7 @@ bool AdvanceHeadMove::attemptMove() {
     path.worm.special1 = path.worm.head;
     path.worm.head.fill(XXX);
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/advanceLength;
 
@@ -2706,8 +2711,7 @@ bool AdvanceTailMove::attemptMove() {
         /* Mark the proposed tail as special */
         path.worm.special1 = tailBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/advanceLength;
 
@@ -2747,7 +2751,7 @@ bool AdvanceTailMove::attemptMove() {
         /* Otherwise, perform a full trajectory update */
         else {
             /* Compute the old action for the path to be removed */
-            oldAction = actionPtr->potentialAction(path.worm.tail,tailBead);
+            oldAction = actionPtr->segmentedPotentialAction(path.worm.tail,tailBead);
 
             /* Perform the metropolis test */
             if ( random.rand() < norm*exp(oldAction - muShift) )  {
@@ -2877,8 +2881,7 @@ bool RecedeHeadMove::attemptMove() {
         /* Set the proposed head as special */
         path.worm.special1 = headBead;
 
-        /* If we have a local action, perform a single slice rejection move */
-        if (actionPtr->local) {
+        if (useBeadByBeadTests()) {
 
             double actionShift = (-log(norm) + muShift)/recedeLength;
 
@@ -3046,8 +3049,7 @@ bool RecedeTailMove::attemptMove() {
     path.worm.special1 = path.worm.tail;
     path.worm.tail.fill(XXX);
 
-    /* If we have a local action, perform a single slice rejection move */
-    if (actionPtr->local) {
+    if (useBeadByBeadTests()) {
 
         double actionShift = (log(norm) + muShift)/recedeLength;
 
@@ -3101,7 +3103,7 @@ bool RecedeTailMove::attemptMove() {
         path.worm.tail = tailBead;
 
         /* Get the action for the proposed path */
-        newAction = actionPtr->potentialAction(tailBead,path.worm.special1);
+        newAction = actionPtr->segmentedPotentialAction(tailBead,path.worm.special1);
 
         /* Perform the metropolis test */
         if ( random.rand() < norm*exp(-newAction + muShift)) {
@@ -3714,7 +3716,7 @@ bool SwapTailMove::attemptMove() {
                         beadIndex = path.next(beadIndex);
                     } while (!all(beadIndex, path.next(swap)));
 
-                    oldAction = actionPtr->potentialAction(pivot,swap);
+                    oldAction = actionPtr->segmentedPotentialAction(pivot,swap);
 
                     /* Because the staging algorithm requires that we move foward
                      * and backward in imaginary time (for periodic boundary conditions)
@@ -3747,7 +3749,7 @@ bool SwapTailMove::attemptMove() {
                         beadIndex = path.next(beadIndex);
                     } while (!all(beadIndex, path.next(path.worm.special1)));
 
-                    newAction = actionPtr->potentialAction(pivot,path.worm.special1);
+                    newAction = actionPtr->segmentedPotentialAction(pivot,path.worm.special1);
 
                     /* Perform the Metropolis test */
                     if ( random.rand() < exp(-(newAction - oldAction))) {

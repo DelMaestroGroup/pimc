@@ -12,8 +12,11 @@
 #include "communicator.h"
 #include "factory.h"
 #include <complex>
+#include <fstream>
 #include <queue>
 #include <array>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
 #ifdef USE_HIP
     #include "estimator_gpu.hip.h"
@@ -931,82 +934,111 @@ EnergyEstimator::~EnergyEstimator() {
 }
 
 /*************************************************************************//**
- *  Accumluate the energy.
+ *  Accumulate the total, kinetic and potential energies.
  *
- *  We use the thermodynamic estimator for the kinetic and potential energy.
- *  The operator estimator is used for the potential energy. 
- *  A possible shift is made due to a tail correction.
+ * We obtain the total energy from the tau derivative of the action. The
+ * choice of action determines how we separate kinetic and potential energy.
 ******************************************************************************/
 void EnergyEstimator::accumulate() {
 
-    double totK = 0.0;
-    double totV = 0.0;
-    std::array<double,2> totVop{};
-
-    int numParticles  = path.getTrueNumParticles();
+    double freeKinetic = 0.0;
+    int numParticles = path.getTrueNumParticles();
     int numTimeSlices = endSlice - startSlice;
 
-    /* The total tail correction */
+    /* The interaction tail contributes to both V_int and the total energy. */
     double tailV = (1.0*numParticles*numParticles/path.boxPtr->volume)
                         * actionPtr->interactionPtr->tailV;
 
     /* The kinetic normalization factor */
     double kinNorm = constants()->fourLambdaTauInv() / (constants()->tau() * numTimeSlices);
 
-    /* The classical contribution to the kinetic energy per particle 
-     * including the chemical potential */
+    /* The normalization of the free-particle density matrix gives
+     * N*NDIM/(2*tau) for N particles. */
     double classicalKinetic = (0.5 * NDIM / constants()->tau()) * numParticles;
 
-    /* We first calculate the kinetic energy.  Even though there
-     * may be multiple mixing and swaps, it doesn't matter as we always
-     * just advance one time step at a time, as taken care of through the
-     * linking arrays.  This has been checked! */
+    /* Sum the squared displacements for the free-particle kinetic energy.
+     * getVelocity follows exchanges and applies the periodic boundaries. */
     beadLocator beadIndex;
     dVec vel;
     for (int slice = startSlice; slice < endSlice; slice++) {
-	beadIndex[0] = slice;
+        beadIndex[0] = slice;
         int numBeads = path.numBeadsAtSlice(slice);
         for (int ptcl = 0; ptcl < numBeads; ptcl++) {
             beadIndex[1] = ptcl;
             vel = path.getVelocity(beadIndex);
-            totK -= dot(vel,vel);
+            freeKinetic -= dot(vel,vel);
         }
     }
-    /* Normalize the accumulated link-action part */
-    totK *= kinNorm;
 
-    /* Now we compute the potential and kinetic energy using the thermodynamic estimator.
-     * The operator estimator is also computed on physical time slices. */ 
-    double t1 = 0.0;
-    double t2 = 0.0;
+    freeKinetic = classicalKinetic + freeKinetic*kinNorm;
 
-    for (int slice = startSlice; slice < endDiagSlice; slice++) {
-        t1 += sliceFactor[slice]*actionPtr->derivPotentialActionLambda(slice);
-        t2 += sliceFactor[slice]*actionPtr->derivPotentialActionTau(slice);
-        if (!(slice % actionPtr->period))
-            totVop  += sliceFactor[slice]*actionPtr->potential(slice);
+    double totVext = 0.0;
+    double totVint;
+    double totK;
+    double totE;
+
+    if (!actionPtr->local) {
+
+        double dUintdtau = 0.0;
+        double dUdlam = 0.0;
+
+        /* Count the external field once per outgoing link and the pair
+         * derivative once per distinct pair of outgoing links. */
+        for (int slice = startSlice; slice < endSlice; ++slice) {
+            const auto [dUext,dUint] = actionPtr->pairActionTauTerms(slice);
+            totVext += dUext;
+            dUintdtau += dUint;
+            dUdlam += actionPtr->derivPotentialActionLambda(slice);
+        }
+
+        dUintdtau /= numTimeSlices;
+        totVext /= numTimeSlices;
+
+        /* At fixed pair potential, (lambda/tau)*dU/dlambda is the interaction
+         * correction to K. Subtract it from the pair derivative, then add the tail. */
+        const double massTerm = constants()->lambda()*dUdlam
+            / (constants()->tau()*numTimeSlices);
+
+        totK = freeKinetic + massTerm;
+        totVint = dUintdtau - massTerm + tailV;
+        totE = freeKinetic + dUintdtau + totVext + tailV;
+    } else {
+
+        std::array<double,2> totVop{};
+        double dUdtau = 0.0;
+
+        /* In PIGS the two ends of the central measurement window each carry
+         * half weight. In finite-temperature PIMC every slice has unit weight. */
+        for (int slice = startSlice; slice < endDiagSlice; ++slice) {
+            const double weight = sliceFactor[slice];
+            dUdtau += weight*actionPtr->derivPotentialActionTau(slice);
+
+            /* The potential operator is measured only on physical slices. */
+            if (slice % actionPtr->period == 0)
+                totVop += weight*actionPtr->potential(slice);
+        }
+
+        /* There is one physical slice per action period in the slice average. */
+        totVop /= (numTimeSlices/actionPtr->period);
+        totVext = totVop[0];
+        totVint = totVop[1] + tailV;
+
+        /* Subtract the measured potential operator from the thermodynamic
+         * total energy to obtain the kinetic energy. */
+        totE = freeKinetic + dUdtau/numTimeSlices + tailV;
+        totK = totE - (totVext + totVint);
     }
 
-    t1 *= constants()->lambda()/(constants()->tau()*numTimeSlices);
-    t2 /= 1.0*numTimeSlices;
-
-    /* Normalize the action correction and the total potential*/
-    totVop /= (numTimeSlices/actionPtr->period);
-
-    /* Perform all the normalizations and compute the individual energy terms */
-    totK += (classicalKinetic + t1);
-    totV = t2 - t1 + tailV;
-    totVop[1] += tailV;
-
-    /* Now we accumulate the average total, kinetic and potential energy, 
-     * as well as their values per particles. */
+    /* Accumulate the kinetic energy and the external and interaction
+     * contributions to the potential energy. */
+    const double totV = totVext + totVint;
     estimator(estIndex["K"]) += totK;
     estimator(estIndex["V"]) += totV;
-    estimator(estIndex["V_ext"]) += totVop[0];
-    estimator(estIndex["V_int"]) += totVop[1];
+    estimator(estIndex["V_ext"]) += totVext;
+    estimator(estIndex["V_int"]) += totVint;
 
-    estimator(estIndex["E"]) += totK + totV;
-    estimator(estIndex["E_mu"]) += totK + totV - constants()->mu()*numParticles;
+    estimator(estIndex["E"]) += totE;
+    estimator(estIndex["E_mu"]) += totE - constants()->mu()*numParticles;
 
     /* Measure "per particle" estimators in the GCE */
     if (numParticles > 0) {
@@ -1014,7 +1046,7 @@ void EnergyEstimator::accumulate() {
 
         estimator(estIndex["K/N"]) += totK/(1.0*numParticles);
         estimator(estIndex["V/N"]) += totV/(1.0*numParticles);
-        estimator(estIndex["E/N"]) += (totK + totV)/(1.0*numParticles);
+        estimator(estIndex["E/N"]) += totE/(1.0*numParticles);
     }
 
     /* We have to modify the normalization in this case as we don't 
@@ -1046,17 +1078,9 @@ VirialEnergyEstimator::VirialEnergyEstimator (const Path &_path, ActionBase *_ac
         const MTRand &_random, double _maxR, int _frequency, std::string _label) : 
     EstimatorBase(_path,_actionPtr,_random,_maxR,_frequency,_label) {
 
-    /* Set estimator name and header, we will always report the energy
-     * first, hence the comment symbol*/
-    /* header = str(format("#%15s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s%16s") */ 
-    /*         % "K_op" % "K_cv" % "V_op" % "V_cv" % "E" % "E_mu" % "K_op/N" % "K_cv/N" % "V_op/N" */
-    /*         % " V_cv/N" % "E/N" % "EEcv*Beta^2"% "Ecv*Beta" % "dEdB" % "CvCov1" */
-    /*         % "CvCov2" % "CvCov3" % "E_th" % "P"); */
-    /* initialize(19); */
-
     initialize({"K_op","K_cv","V_op","V_cv","E","E_mu","K_op/N","K_cv/N","V_op/N",
             "V_cv/N","E/N","EEcv*Beta^2","Ecv*Beta","dEdB","CvCov1", "CvCov2","CvCov3",
-            "E_th","P"});
+            "E_th","P","P_tail","P_corrected"});
 
     numPPAccumulated = 0;
 }
@@ -1065,6 +1089,74 @@ VirialEnergyEstimator::VirialEnergyEstimator (const Path &_path, ActionBase *_ac
  *  Destructor.
 ******************************************************************************/
 VirialEnergyEstimator::~VirialEnergyEstimator() { 
+}
+
+
+/*************************************************************************//**
+* This is a helper for backwards compatibility with virial pressure output
+* files that did not have the tail correction.  It can be deprecieated then
+* eventually removed. 
+*
+* Check the column labels before appending to a virial output file. 
+******************************************************************************/
+static int prepareVirialColumns(File& file, const std::string& header, int numEst,
+        bool continuation) {
+    if (!file.exists())
+        return numEst;
+    std::ifstream input(file.filename());
+    std::string line;
+    bool hasRunID = false;
+    bool endsWithNewline = true;
+    while (std::getline(input, line)) {
+        endsWithNewline = !input.eof();
+        std::istringstream fields(line);
+        std::string marker, column;
+        if (!(fields >> marker))
+            continue;
+        if (marker == "#" && fields >> column) {
+            if (column == "PIMCID:") {
+                hasRunID = true;
+                continue;
+            }
+            std::istringstream expected(header);
+            std::string label;
+            int count = 0;
+            while ((expected >> label) && label == column) {
+                ++count;
+                if (!(fields >> column))
+                    return count;
+            }
+        }
+        throw std::runtime_error("Unrecognized virial column header in " + file.filename());
+    }
+    if (!input.eof())
+        throw std::runtime_error("Unable to read virial column header in " + file.filename());
+    if (!continuation)
+        return 0;
+
+    /* The continuation was interrupted before it acquired any columns or data. */
+    if (!endsWithNewline)
+        file.stream() << '\n';
+    if (!hasRunID)
+        file.stream() << "# PIMCID: " << constants()->id() << '\n';
+    file.stream() << '#' << header.substr(1) << std::endl;
+    return numEst;
+}
+
+void VirialEnergyEstimator::prepare() {
+    if (frequency > 0 && constants()->restart()) {
+        File *file = communicate()->file(label);
+        int columns = prepareVirialColumns(*file, header, numEst, false);
+        if (columns == 19 || columns == 0) {
+            /* Preserve the legacy file and its original column meanings. */
+            appendLabel("_tail");
+            file = communicate()->file(label);
+            columns = prepareVirialColumns(*file, header, numEst, true);
+        }
+        if (columns != numEst)
+            throw std::runtime_error("Incompatible virial column count in " + file->filename());
+    }
+    EstimatorBase::prepare();
 }
 
 /*************************************************************************//**
@@ -1169,7 +1261,7 @@ void VirialEnergyEstimator::accumulate() {
             + actionPtr->rDOTgradUterm2(slice);
     }
 
-    P3 *= (1.0/(2.0*numTimeSlices));
+    P3 *= (1.0/numTimeSlices);
     Pressure -= P3;
 
     /* end pressure calculation */
@@ -1178,10 +1270,11 @@ void VirialEnergyEstimator::accumulate() {
     totVop /= (0.5 * numTimeSlices);
     totVop += tailV;
 
+    /* Both centroid terms contain the full directional derivative. */
     T3 /= (2.0*beta);
-    T4 /= (1.0*beta);
+    T4 /= (2.0*beta);
     T5 /= (1.0*numTimeSlices);
-    virKinTerm /= (0.5*beta);
+    virKinTerm /= beta;
 
     /* Normalize second term of the thermodynamic energy then
      * add the rest of the terms to it. */
@@ -1241,14 +1334,22 @@ void VirialEnergyEstimator::accumulate() {
     estimator(estIndex["Ecv*Beta"]) += totEcv*beta;
     estimator(estIndex["dEdB"]) += dEdB;
     estimator(estIndex["CvCov1"]) += totEcv*thermE*beta*beta*totEcv*beta;
-    estimator(estIndex["cVCov2"]) += totEcv*beta*dEdB;
+    estimator(estIndex["CvCov2"]) += totEcv*beta*dEdB;
     estimator(estIndex["CvCov3"]) += totEcv*thermE*beta*beta*dEdB;
 
     /* thermodynamic energy */
     estimator(estIndex["E_th"]) += thermE;
 
-    /* Pressure */
+    /* The bulk pressure tail uses the density of this configuration. */
+    const double density = numParticles / path.boxPtr->volume;
+    const bool usePressureTail = actionPtr->local &&
+        dynamic_cast<const FreePotential *>(actionPtr->externalPtr) != nullptr;
+    const double pressureTail = usePressureTail ?
+        density*density*actionPtr->interactionPtr->tailP : 0.0;
+
     estimator(estIndex["P"]) += Pressure;
+    estimator(estIndex["P_tail"]) += pressureTail;
+    estimator(estIndex["P_corrected"]) += Pressure + pressureTail;
 }
 
 // ---------------------------------------------------------------------------
@@ -3612,7 +3713,7 @@ void FinalStateEffectsEstimator::accumulate()
     double F2_sum  = 0.0;
     double lap_sum = 0.0;
 
-    for (int s = 0; s < M; ++s) {
+    for (int s = 0; s < M; s += actionPtr->period) {
         for (int i = 0; i < N; ++i) {
             beadLocator bi = {s, i};
             dVec   Fi{};       // net force on particle i (vector)
@@ -3641,7 +3742,7 @@ void FinalStateEffectsEstimator::accumulate()
         }
     }
 
-    const double denom = double(N) * double(M);
+    const double denom = double(N) * double(M / actionPtr->period);
     estimator(0) += F2_sum  / denom;
     estimator(1) += lap_sum / denom;
 }
@@ -5650,7 +5751,7 @@ PotentialEnergyEstimator::~PotentialEnergyEstimator() {
 }
 
 /*************************************************************************//**
- * Accumulate the potential energy
+* Accumulate the bare potential energy on even time slices.
 ******************************************************************************/
 void PotentialEnergyEstimator::accumulate() {
 
@@ -5659,7 +5760,7 @@ void PotentialEnergyEstimator::accumulate() {
                     /path.boxPtr->volume)*actionPtr->interactionPtr->tailV;
     
     /* We use a simple operator estimator for V. */
-    for (int slice = 0; slice <= path.numTimeSlices; slice+=2)
+    for (int slice = 0; slice < path.numTimeSlices; slice+=2)
         estimator(slice/2) += sum(actionPtr->potential(slice)) + tailV;
 }
 
