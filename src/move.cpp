@@ -2554,7 +2554,7 @@ bool AdvanceHeadMove::attemptMove() {
 
         /* Assign the new head and compute its action */
         path.worm.head = headBead;
-        deltaAction = actionPtr->potentialAction(headBead) - 0.5*actionShift;
+        deltaAction = actionPtr->barePotentialAction(headBead) - 0.5*actionShift;
         deltaAction += actionPtr->potentialActionCorrection(path.worm.special1,path.worm.head);
 
         /* Perform the metropolis test */
