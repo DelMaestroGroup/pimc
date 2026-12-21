@@ -295,7 +295,7 @@ Setup::Setup() :
     wavevectorTypeNames = getList(wavevectorTypeName);
 
     /* Define the allowed action names */
-    actionName = {"primitive", "li_broughton", "gsf", "pair_product"};
+    actionName = {"primitive", "gsf", "pair_product"};
     actionNames = getList(actionName);
 
     /* Define the allowed trial wave function names */
@@ -1323,10 +1323,6 @@ ActionBase * Setup::action(const Path &path, LookupTable &lookup,
             double alpha = 0.0;
             gradVFactor[0] = 2.0*alpha/9.0;
             gradVFactor[1] = 2.0*(1.0-alpha)/9.0;
-            period = 2;
-        }
-        else if (constants()->actionType() == "li_broughton") {
-            gradVFactor.fill(1.0/12.0);
             period = 2;
         }
 
